@@ -138,6 +138,7 @@ profile_import_core=(
   native/android/app/src/main/kotlin/shop/pushok/flow/SubscriptionPolicy.kt
   native/android/archived/multiprotocol/SubscriptionFeed.kt
   native/android/app/src/main/kotlin/shop/pushok/flow/ManagedWireGuardFeed.kt
+  native/android/app/src/main/kotlin/shop/pushok/flow/ManagedWireGuardEndpoints.kt
   native/android/app/src/main/kotlin/shop/pushok/flow/WireGuardRouting.kt
   native/android/archived/multiprotocol/ProfileCatalogStore.kt
   native/android/app/src/main/kotlin/shop/pushok/flow/SubscriptionLinks.kt
@@ -195,6 +196,7 @@ subscription_core=(
   native/android/app/src/main/kotlin/shop/pushok/flow/SubscriptionPolicy.kt
   native/android/archived/multiprotocol/SubscriptionFeed.kt
   native/android/app/src/main/kotlin/shop/pushok/flow/ManagedWireGuardFeed.kt
+  native/android/app/src/main/kotlin/shop/pushok/flow/ManagedWireGuardEndpoints.kt
   native/android/app/src/main/kotlin/shop/pushok/flow/WireGuardRouting.kt
   native/android/archived/multiprotocol/ProfileCatalogStore.kt
   native/android/tests/wireguard_runtime_stubs/AndroidBuild.kt
@@ -209,8 +211,25 @@ for source in "${subscription_core[@]}"; do
   shipping_core+=("$source")
 done
 kotlinc "${shipping_core[@]}" native/android/tests/WireGuardOnlyCheck.kt \
+  native/android/app/src/main/kotlin/shop/pushok/flow/BoundedNetworkCall.kt \
+  native/android/app/src/main/kotlin/shop/pushok/flow/ManagedEndpointSelection.kt \
+  native/android/app/src/main/kotlin/shop/pushok/flow/TunnelConnectionSession.kt \
+  native/android/tests/ManagedWireGuardFeedCheck.kt \
+  native/android/tests/ManagedEndpointCheck.kt \
+  native/android/tests/ManagedEndpointCatalogCheck.kt \
   -classpath "$wireguard_core" -include-runtime -d "$out/wireguard-only.jar"
 java -cp "$out/wireguard-only.jar:$wireguard_core" shop.pushok.flow.WireGuardOnlyCheckKt
+java -cp "$out/wireguard-only.jar:$wireguard_core" shop.pushok.flow.ManagedWireGuardFeedCheckKt
+java -cp "$out/wireguard-only.jar:$wireguard_core" shop.pushok.flow.ManagedEndpointCheckKt
+java -cp "$out/wireguard-only.jar:$wireguard_core" shop.pushok.flow.ManagedEndpointCatalogCheckKt
+kotlinc "${shipping_core[@]}" \
+  native/android/app/src/main/kotlin/shop/pushok/flow/BoundedNetworkCall.kt \
+  native/android/app/src/main/kotlin/shop/pushok/flow/ManagedEndpointSelection.kt \
+  native/android/app/src/main/kotlin/shop/pushok/flow/ManagedEndpointNetwork.kt \
+  native/android/app/src/main/kotlin/shop/pushok/flow/TunnelConnectionSession.kt \
+  native/android/tests/endpoint_network_stubs/*.kt native/android/tests/ManagedEndpointNetworkCheck.kt \
+  -classpath "$wireguard_core" -include-runtime -d "$out/endpoint-network.jar"
+java -cp "$out/endpoint-network.jar:$wireguard_core" shop.pushok.flow.ManagedEndpointNetworkCheckKt
 kotlinc "${subscription_core[@]}" \
   native/android/app/src/main/kotlin/shop/pushok/flow/ProfileOperationGate.kt \
   native/android/tests/ProfileCatalogCheck.kt -classpath "$wireguard_core" -include-runtime -d "$out/profile-catalog-tests.jar"

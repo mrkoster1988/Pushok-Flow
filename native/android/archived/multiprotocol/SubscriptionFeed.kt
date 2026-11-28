@@ -11,9 +11,15 @@ import java.util.Locale
 object SubscriptionFeed {
     const val LEGACY_FORMAT = "vless"
     const val MANAGED_WIREGUARD_FORMAT = "wireguard-v1"
+    const val MANAGED_WIREGUARD_V2_FORMAT = "wireguard-v2"
+
+    fun isManaged(format: String?) = format == MANAGED_WIREGUARD_FORMAT || format == MANAGED_WIREGUARD_V2_FORMAT
     const val MAX_REVISION = 9_007_199_254_740_991L
 
-    class Entry(val name: String, val config: String, val providerId: String? = null) {
+    class Entry(val name: String, val config: String, val providerId: String? = null,
+        endpointCandidates: List<ManagedEndpointCandidate> = emptyList()) {
+        val endpointCandidates: List<ManagedEndpointCandidate> =
+            Collections.unmodifiableList(endpointCandidates.toList())
         override fun toString() = "SubscriptionFeed.Entry(<redacted>)"
     }
 

@@ -87,7 +87,7 @@ void main() {
     final missingExpiry = _wireGuardEntry()..remove('expiresAt');
     final invalidEntries = <Map<String, Object?>>[
       missingState, missingExpiry,
-      for (final format in <Object?>[null, '', 'wireguard', 'wireguard-v2', 'VLESS', 1, true,
+      for (final format in <Object?>[null, '', 'wireguard', 'wireguard-v3', 'VLESS', 1, true,
         'PRIVATE_FORMAT_TOKEN', <String, Object?>{}])
         {..._wireGuardEntry(), 'format': format},
       for (final state in <Object?>[null, '', 'ACTIVE', 'disabled', 0, true,
@@ -125,6 +125,30 @@ void main() {
           ..._status(), 'subscriptions': [{..._wireGuardEntry(state: state), 'expiresAt': expiry}],
         }).subscriptions.single;
         expect(value.expiresAt!.millisecondsSinceEpoch, expiry);
+      }
+    }
+  });
+
+  test('WireGuard v2 keeps entitlement checks and never accepts endpoint metadata from native', () {
+    final deadline = DateTime.fromMillisecondsSinceEpoch(1795464000000);
+    for (final state in ['active', 'expired', 'revoked']) {
+      final entry = {..._wireGuardEntry(state: state), 'format': 'wireguard-v2'};
+      final value = SubscriptionStatus.fromPlatform({
+        ..._status(), 'subscriptions': [entry],
+      }).subscriptions.single;
+      expect(value.format, SubscriptionFormat.wireGuardV2);
+      expect(value.isWireGuard, isTrue);
+      expect(value.effectiveState(deadline), state == 'revoked'
+          ? SubscriptionAccessState.revoked : SubscriptionAccessState.expired);
+      for (final change in <Map<String, Object?>>[
+        {'state': null}, {'expiresAt': null}, {'expiresAt': 1001},
+        {'profileCount': state == 'active' ? 0 : 1}, {'usedBytes': 1},
+        {'endpoint_candidates': <Object?>[]}, {'endpointCandidates': <Object?>[]},
+        {'providerId': 'PRIVATE_ENDPOINT_ID'}, {'revision': 1},
+      ]) {
+        expect(() => SubscriptionStatus.fromPlatform({
+          ..._status(), 'subscriptions': [{...entry, ...change}],
+        }), throwsFormatException);
       }
     }
   });

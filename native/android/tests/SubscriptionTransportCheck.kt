@@ -454,6 +454,7 @@ fun main() {
     check(response.title == "Pushok" && response.userInfo == "expire=1900000000")
     check(seen.single().closed && !seen.single().instanceFollowRedirects)
     check(seen.single().getRequestProperty("Accept-Encoding") == "identity")
+    check(seen.single().getRequestProperty("X-Pushok-Flow-Feed-Version") == "2")
     check(seen.single().getRequestProperty("Authorization") == null)
 
     var opened = 0
