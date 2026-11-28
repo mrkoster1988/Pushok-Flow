@@ -286,7 +286,7 @@ class ProfileSubscriptions(
                 val feed = try {
                     SubscriptionFeed.parse(response.body, response.userInfo, response.title)
                 } finally { response.body.fill(0) }
-                if (feed.format != SubscriptionFeed.MANAGED_WIREGUARD_FORMAT) {
+                if (!SubscriptionFeed.isManaged(feed.format)) {
                     throw FlowShopFailure("SHOP_PROTOCOL_INVALID")
                 }
                 guardedWrite(operationEpoch) {
@@ -324,7 +324,7 @@ class ProfileSubscriptions(
         }
         val feed = try { SubscriptionFeed.parse(response.body, response.userInfo, response.title) }
             finally { response.body.fill(0) }
-        if (feed.format != SubscriptionFeed.MANAGED_WIREGUARD_FORMAT) {
+        if (!SubscriptionFeed.isManaged(feed.format)) {
             throw FlowShopFailure("SHOP_PROTOCOL_INVALID")
         }
         // This entire block holds the existing MainActivity operation gate and
@@ -366,7 +366,7 @@ class ProfileSubscriptions(
         val response = downloader.fetch(url, ::checkGuest)
         val feed = try { SubscriptionFeed.parse(response.body, response.userInfo, response.title) }
             finally { response.body.fill(0) }
-        if (feed.format != SubscriptionFeed.MANAGED_WIREGUARD_FORMAT) throw FlowShopFailure("SHOP_PROTOCOL_INVALID")
+        if (!SubscriptionFeed.isManaged(feed.format)) throw FlowShopFailure("SHOP_PROTOCOL_INVALID")
         guardedWrite(operationEpoch) {
             checkGuest()
             val linked = store.subscriptionRecords().firstOrNull { it.url == url }
@@ -509,7 +509,7 @@ class ProfileSubscriptions(
         val subscriptionId = selected()["subscriptionId"] as? String ?: return
         val record = store.subscriptionRecords().firstOrNull { it.id == subscriptionId }
             ?: throw SubscriptionFailure("SUBSCRIPTION_NOT_FOUND")
-        if (record.format != SubscriptionFeed.MANAGED_WIREGUARD_FORMAT) return
+        if (!SubscriptionFeed.isManaged(record.format)) return
         val bound = shopBinding.binding()
         if (bound != null && FlowShopBindingStore.fingerprint(record.url) == bound.urlHash) {
             val lease = FlowAccountCoordinator.get(context).shopLease()

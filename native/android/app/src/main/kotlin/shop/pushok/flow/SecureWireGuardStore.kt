@@ -67,7 +67,12 @@ class SecureWireGuardStore(context: Context) {
             catalog.profiles.forEach { profiles.put(JSONObject().put("id", it.id)
                 .put("name", it.name).put("config", it.config)
                 .put("subscriptionId", it.subscriptionId ?: JSONObject.NULL)
-                .put("providerId", it.providerId ?: JSONObject.NULL)) }
+                .put("providerId", it.providerId ?: JSONObject.NULL)
+                .put("endpointCandidates", JSONArray().also { values ->
+                    it.endpointCandidates.forEach { candidate -> values.put(JSONObject()
+                        .put("id", candidate.id).put("version", candidate.version).put("family", candidate.family)
+                        .put("address", candidate.address).put("port", candidate.port)) }
+                })) }
             val subscriptions = JSONArray()
             catalog.subscriptions.forEach { subscriptions.put(JSONObject().put("id", it.id)
                 .put("name", it.name).put("url", it.url).put("updatedAt", it.updatedAt)
@@ -79,7 +84,7 @@ class SecureWireGuardStore(context: Context) {
                 .put("revision", it.revision ?: JSONObject.NULL)) }
             // Keep the existing key/AAD; a new schema prevents older APKs from silently
             // reading managed entitlement records as ordinary VLESS subscriptions.
-            val json = JSONObject().put("version", 3).put("profiles", profiles).put("subscriptions", subscriptions)
+            val json = JSONObject().put("version", 4).put("profiles", profiles).put("subscriptions", subscriptions)
                 .put("activeProfileId", catalog.activeProfileId ?: JSONObject.NULL)
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.ENCRYPT_MODE, key(create = true))
@@ -95,7 +100,7 @@ class SecureWireGuardStore(context: Context) {
         override fun decrypt(encrypted: String): ProfileCatalog {
             val json = JSONObject(decryptText(encrypted, catalog = true))
             val version = json.opt("version")
-            require(version in listOf(1, 2, 3) && json.has("activeProfileId")) { "PROFILE_LOAD_FAILED" }
+            require(version in listOf(1, 2, 3, 4) && json.has("activeProfileId")) { "PROFILE_LOAD_FAILED" }
             val values = json.opt("profiles") as? JSONArray ?: error("PROFILE_LOAD_FAILED")
             require(values.length() <= ProfileCatalogStore.MAX_PROFILES) { "PROFILE_LOAD_FAILED" }
             val profiles = (0 until values.length()).map { index ->
@@ -104,7 +109,8 @@ class SecureWireGuardStore(context: Context) {
                     item.opt("name") as? String ?: error("PROFILE_LOAD_FAILED"),
                     item.opt("config") as? String ?: error("PROFILE_LOAD_FAILED"),
                     if (version != 1) nullableString(item, "subscriptionId") else null,
-                    if (version == 3) nullableString(item, "providerId") else null)
+                    if (version in listOf(3, 4)) nullableString(item, "providerId") else null,
+                    if (version == 4) endpointCandidates(item) else emptyList())
             }
             val active = json.opt("activeProfileId")
             require(active == JSONObject.NULL || active is String) { "PROFILE_LOAD_FAILED" }
@@ -113,15 +119,18 @@ class SecureWireGuardStore(context: Context) {
                 require(items.length() <= SubscriptionPolicy.MAX_SUBSCRIPTIONS) { "PROFILE_LOAD_FAILED" }
                 (0 until items.length()).map { index ->
                     val item = items.opt(index) as? JSONObject ?: error("PROFILE_LOAD_FAILED")
+                    val format = if (version in listOf(3, 4)) item.opt("format") as? String
+                        ?: error("PROFILE_LOAD_FAILED") else "vless"
+                    require(version == 4 || format != SubscriptionFeed.MANAGED_WIREGUARD_V2_FORMAT) { "PROFILE_LOAD_FAILED" }
                     StoredSubscription(item.opt("id") as? String ?: error("PROFILE_LOAD_FAILED"),
                         item.opt("name") as? String ?: error("PROFILE_LOAD_FAILED"),
                         item.opt("url") as? String ?: error("PROFILE_LOAD_FAILED"),
                         nullableLong(item, "updatedAt") ?: error("PROFILE_LOAD_FAILED"),
                         nullableLong(item, "expiresAt"), nullableLong(item, "usedBytes"), nullableLong(item, "totalBytes"),
                         skippedProfileCount(item),
-                        if (version == 3) item.opt("format") as? String ?: error("PROFILE_LOAD_FAILED") else "vless",
-                        if (version == 3) item.opt("state") as? String ?: error("PROFILE_LOAD_FAILED") else "active",
-                        if (version == 3) nullableLong(item, "revision") else null)
+                        format,
+                        if (version in listOf(3, 4)) item.opt("state") as? String ?: error("PROFILE_LOAD_FAILED") else "active",
+                        if (version in listOf(3, 4)) nullableLong(item, "revision") else null)
                 }
             }
             return ProfileCatalog(profiles, active as? String, subscriptions)
@@ -156,11 +165,30 @@ class SecureWireGuardStore(context: Context) {
         return count.toInt()
     }
 
+    private fun endpointCandidates(profile: JSONObject): List<ManagedEndpointCandidate> {
+        val values = profile.opt("endpointCandidates") as? JSONArray ?: error("PROFILE_LOAD_FAILED")
+        require(values.length() <= 2) { "PROFILE_LOAD_FAILED" }
+        return (0 until values.length()).map { index ->
+            val item = values.opt(index) as? JSONObject ?: error("PROFILE_LOAD_FAILED")
+            require(item.keys().asSequence().toSet() == setOf("id", "version", "family", "address", "port")) {
+                "PROFILE_LOAD_FAILED"
+            }
+            val family = nullableLong(item, "family") ?: error("PROFILE_LOAD_FAILED")
+            val port = nullableLong(item, "port") ?: error("PROFILE_LOAD_FAILED")
+            require(family in setOf(4L, 6L) && port in 1..65535) { "PROFILE_LOAD_FAILED" }
+            ManagedEndpointCandidate(item.opt("id") as? String ?: error("PROFILE_LOAD_FAILED"),
+                nullableLong(item, "version") ?: error("PROFILE_LOAD_FAILED"), family.toInt(),
+                item.opt("address") as? String ?: error("PROFILE_LOAD_FAILED"), port.toInt())
+        }
+    }
+
     fun metadata(): Map<String, Any?> = catalogStore.metadata()
     fun save(config: String, profileId: String? = null, name: String? = null, createNew: Boolean = false) =
         catalogStore.save(config, profileId, name, createNew)
     fun load(profileId: String? = null): String? = catalogStore.load(profileId)
-    fun validateActive(profileId: String, config: String) = catalogStore.validateActive(profileId, config)
+    fun validateActive(profileId: String, config: String, endpointCandidates: List<ManagedEndpointCandidate>? = null) =
+        catalogStore.validateActive(profileId, config, endpointCandidates)
+    fun endpointCandidates(profileId: String, config: String) = catalogStore.endpointCandidates(profileId, config)
     fun delete(profileId: String? = null) = catalogStore.delete(profileId)
     fun select(profileId: String) = catalogStore.select(profileId)
     fun exists(): Boolean = catalogStore.exists()

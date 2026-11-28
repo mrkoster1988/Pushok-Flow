@@ -11,6 +11,7 @@ internal object ManagedWireGuardFeed {
     private const val SCHEMA = "pushok-flow-subscription"
     private val fields = setOf("schema", "version", "revision", "state", "expires_at", "profiles")
     private val profileFields = setOf("id", "name", "protocol", "config")
+    private val candidateFields = setOf("id", "version", "family", "address", "port")
 
     fun parse(text: String): SubscriptionFeed.Parsed {
         val document = Reader(text).document() as? Map<*, *> ?: invalid()
@@ -20,7 +21,8 @@ internal object ManagedWireGuardFeed {
         val schema = document["schema"] as? String ?: invalid()
         if (schema != SCHEMA) unsupported()
         if (document.keys != fields) invalid()
-        if (integer(document["version"]) != 1L) unsupported()
+        val version = integer(document["version"])
+        if (version !in 1L..2L) unsupported()
         val revision = integer(document["revision"])
         val state = document["state"] as? String ?: invalid()
         val expiry = integer(document["expires_at"])
@@ -29,18 +31,33 @@ internal object ManagedWireGuardFeed {
         if (profiles.size > ProfileCatalogStore.MAX_PROFILES) invalid()
         val entries = profiles.map { item ->
             val value = item as? Map<*, *> ?: invalid()
-            if (value.keys != profileFields || value["protocol"] != "wireguard") invalid()
+            val expectedFields = if (version == 2L) profileFields + "endpoint_candidates" else profileFields
+            if (value.keys != expectedFields || value["protocol"] != "wireguard") invalid()
+            val candidates = if (version == 1L) emptyList() else {
+                val values = value["endpoint_candidates"] as? List<*> ?: invalid()
+                if (values.size > 2) invalid()
+                values.map { candidate ->
+                    val item = candidate as? Map<*, *> ?: invalid()
+                    if (item.keys != candidateFields) invalid()
+                    val family = integer(item["family"])
+                    val port = integer(item["port"])
+                    if (family !in setOf(4L, 6L) || port !in 1..65535) invalid()
+                    ManagedEndpointCandidate(item["id"] as? String ?: invalid(), integer(item["version"]),
+                        family.toInt(), item["address"] as? String ?: invalid(), port.toInt())
+                }
+            }
             SubscriptionFeed.Entry(value["name"] as? String ?: invalid(),
-                value["config"] as? String ?: invalid(), value["id"] as? String ?: invalid())
+                value["config"] as? String ?: invalid(), value["id"] as? String ?: invalid(), candidates)
         }
         return SubscriptionFeed.Parsed(entries, null, expiry * 1000, null, null,
-            format = SubscriptionFeed.MANAGED_WIREGUARD_FORMAT, state = state, revision = revision)
+            format = if (version == 1L) SubscriptionFeed.MANAGED_WIREGUARD_FORMAT
+                else SubscriptionFeed.MANAGED_WIREGUARD_V2_FORMAT, state = state, revision = revision)
             .also(::validate)
     }
 
     /** Also used when callers construct Parsed directly rather than through the wire reader. */
     fun validate(feed: SubscriptionFeed.Parsed) {
-        if (feed.format != SubscriptionFeed.MANAGED_WIREGUARD_FORMAT ||
+        if (!SubscriptionFeed.isManaged(feed.format) ||
             feed.state !in setOf("active", "expired", "revoked") ||
             feed.revision == null || feed.revision !in 1..SubscriptionFeed.MAX_REVISION ||
             feed.expiresAt == null || feed.expiresAt !in 1..SubscriptionPolicy.MAX_TIMESTAMP_MS ||
@@ -51,6 +68,7 @@ internal object ManagedWireGuardFeed {
         val ids = mutableSetOf<String>()
         val configurations = mutableSetOf<Identity>()
         for (entry in feed.entries) {
+            if (feed.format == SubscriptionFeed.MANAGED_WIREGUARD_FORMAT && entry.endpointCandidates.isNotEmpty()) invalid()
             val providerId = entry.providerId ?: invalid()
             if (!SubscriptionFeed.validProviderId(providerId) || !ids.add(providerId)) invalid()
             try {
@@ -71,6 +89,7 @@ internal object ManagedWireGuardFeed {
                 val peer = parsed.peers.single()
                 if (peer.allowedIps.isEmpty() || !peer.endpoint.isPresent || peer.endpoint.get().port <= 0 ||
                     !configurations.add(Identity(parsed))) invalid()
+                ManagedWireGuardEndpoints.validate(entry.endpointCandidates, parsed)
             } catch (_: Exception) {
                 // BadConfigException can contain the actual key or configuration line.
                 // Never attach it, its message, or its cause to the public failure.

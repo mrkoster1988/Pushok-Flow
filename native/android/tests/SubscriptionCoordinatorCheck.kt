@@ -42,14 +42,15 @@ private fun config(number: Int) =
 private fun feed(vararg numbers: Int) = SubscriptionFeed.parse(numbers.joinToString("\n", transform = ::config).toByteArray())
 
 private fun managedBody(number: Int, revision: Long = 1, state: String = "active",
-    expirySeconds: Long = 4_102_444_800L): String {
+    expirySeconds: Long = 4_102_444_800L, version: Int = 1): String {
     val raw = "[Interface]\nPrivateKey = AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=\n" +
         "Address = 10.77.0.2/32\nDNS = 1.1.1.1\n[Peer]\n" +
         "PublicKey = AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=\n" +
         "Endpoint = 203.0.113.10:${51820 + number}\nAllowedIPs = 0.0.0.0/0, ::/0\n"
     val encoded = raw.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")
-    val entries = if (state == "active") "[{\"id\":\"primary\",\"name\":\"Основной\",\"protocol\":\"wireguard\",\"config\":\"$encoded\"}]" else "[]"
-    return "{\"schema\":\"pushok-flow-subscription\",\"version\":1,\"revision\":$revision," +
+    val endpoints = if (version == 2) ",\"endpoint_candidates\":[]" else ""
+    val entries = if (state == "active") "[{\"id\":\"primary\",\"name\":\"Основной\",\"protocol\":\"wireguard\",\"config\":\"$encoded\"$endpoints}]" else "[]"
+    return "{\"schema\":\"pushok-flow-subscription\",\"version\":$version,\"revision\":$revision," +
         "\"state\":\"$state\",\"expires_at\":$expirySeconds,\"profiles\":$entries}"
 }
 
@@ -102,7 +103,10 @@ private class Fixture(count: Int = 2, var gateCode: String? = null, managed: Boo
             override fun connect() {}
             override fun disconnect() = spec.onDisconnect()
             override fun usingProxy() = false
-            override fun getResponseCode(): Int { spec.onStatus(); return spec.status }
+            override fun getResponseCode(): Int {
+                check(getRequestProperty("X-Pushok-Flow-Feed-Version") == "2")
+                spec.onStatus(); return spec.status
+            }
             override fun getContentLengthLong() = spec.length
             override fun getContentEncoding(): String? = null
             override fun getHeaderField(name: String?): String? = if (name == "Location") spec.location else null
@@ -510,10 +514,49 @@ private fun shopRequiresAnAccountAndCannotLeakOrDuplicateExistingSubscriptions()
     }
 }
 
+private fun authenticatedCachedFeedMigratesAndKeepsAccountOwnership() {
+    Fixture(managed = true).use { f ->
+        val account = FlowAccountCoordinator.fixture
+        val prior = account.current
+        val owner = "10000000-0000-4000-8000-000000000001"
+        val binding = FlowShopBindingStore(f.activity)
+        val url = "https://provider1.example/sub/private-token-1"
+        val selected = f.store.metadata()["activeProfileId"] as String
+        try {
+            account.current = FlowShopSessionLease(owner, "pfa_" + "0".repeat(64))
+            binding.bind(owner, url)
+            f.responses[1] = ResponseSpec(body = managedBody(1, version = 2))
+            FlowShopBridgeClient.requests = 0
+            check(f.invoke("syncShop").status()["shopSyncState"] == "active")
+            check(FlowShopBridgeClient.requests == 0 && f.opened == listOf(1))
+            check(f.store.subscriptionRecords().first().format == "wireguard-v2")
+            check(f.store.metadata()["activeProfileId"] == selected)
+            val config = f.store.load(selected)!!
+            account.current = null
+            val denied = runCatching { binding.requireConnectionAllowed(config, selected, f.store, account) }.exceptionOrNull()
+            check(denied is FlowShopFailure && denied.code == "SHOP_LOGIN_REQUIRED")
+            check(f.invoke("syncShop").code == "SHOP_LOGIN_REQUIRED")
+            account.current = FlowShopSessionLease(owner, "pfa_" + "1".repeat(64), epoch = 2)
+            f.responses[1] = ResponseSpec(body = managedBody(1, revision = 2, version = 2))
+            f.invoke("syncShop").status()
+            check(FlowShopBridgeClient.requests == 0 && f.store.subscriptionRecords().first().revision == 2L)
+            account.current = FlowShopSessionLease("10000000-0000-4000-8000-000000000002", "pfa_" + "2".repeat(64))
+            check(f.invoke("syncShop").code == "SHOP_ACCOUNT_CHANGED")
+            f.invoke("unlinkShop").status()
+            check(binding.binding() == null)
+            check(f.store.subscriptionRecords().map { it.id } == listOf(f.ids[1]))
+        } finally {
+            account.current = prior
+            FlowShopBridgeClient.requests = 0
+        }
+    }
+}
+
 fun main() {
     try {
         connectPreflightUpdatesOrUsesOnlyAnUnexpiredNetworkCache()
         shopRequiresAnAccountAndCannotLeakOrDuplicateExistingSubscriptions()
+        authenticatedCachedFeedMigratesAndKeepsAccountOwnership()
         partialRefreshContinues()
         providerFailuresAreBoundedAndPreserveProfiles()
         manualRecoveryAndDeletionOnlyClearTheirOwnErrors()
@@ -521,7 +564,7 @@ fun main() {
         interruptionBetweenProvidersStopsFurtherTraffic()
         cancellationDominatesABlockedProviderFailure()
         mixedImportsAndRefreshesReportSkippedProfilesWithoutPartialFailures()
-        println("Actual subscription coordinator checks passed: 9 regression groups")
+        println("Actual subscription coordinator checks passed: 10 regression groups")
     } finally {
         for (name in listOf("network", "reads")) {
             executor(name).shutdownNow()

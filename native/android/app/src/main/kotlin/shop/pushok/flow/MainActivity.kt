@@ -395,9 +395,10 @@ open class MainActivity : FlutterActivity() {
                 // Recheck after Android VPN permission: logout/account switch
                 // while that dialog is open must not start another user's tunnel.
                 val account = FlowAccountCoordinator.get(applicationContext)
+                var selectedCandidates: List<ManagedEndpointCandidate>? = null
                 fun validateActivation() {
                     requireConnectionIntent(intent)
-                    if (expectedProfileId != null) secureStore.validateActive(expectedProfileId as String, raw)
+                    if (expectedProfileId != null) secureStore.validateActive(expectedProfileId as String, raw, selectedCandidates)
                     lease?.let(account::requireShopLease)
                     shopBinding.requireConnectionAllowed(raw, expectedProfileId as? String, secureStore, account)
                 }
@@ -412,12 +413,21 @@ open class MainActivity : FlutterActivity() {
                         // Never reconnect an already-UP tunnel or diagnose its
                         // old choices as missing before the session state check.
                         RouteAppAvailability.requireForConnection(exclusions, ::isRouteAppAvailable)
+                        // connect() has just confirmed DOWN. No new endpoint/config may
+                        // be applied to an existing GoBackend tunnel: it would recreate TUN.
+                        selectedCandidates = (expectedProfileId as? String)?.let {
+                            secureStore.endpointCandidates(it, raw)
+                        } ?: emptyList()
+                        val prepared = ManagedEndpointNetwork.prepare(applicationContext, config,
+                            selectedCandidates!!, ::validateActivation)
                         Session.protocol = requestedProtocol
                         try {
                             ManagedActivation.connect(validate = ::validateActivation, activate = {
                                 if (backend == null) backend = GoBackend(BrowserRoutingContext(applicationContext))
+                                validateActivation()
+                                prepared.requireCurrent()
                                 FlowBrowserVpnService.beginTunnelBuild()
-                                backend!!.setState(tunnel, Tunnel.State.UP, config) == Tunnel.State.UP
+                                backend!!.setState(tunnel, Tunnel.State.UP, prepared.config) == Tunnel.State.UP
                             }, deactivate = {
                                 Session.connection.disconnect(requestedProtocol, ::readTunnelOccupied, ::stopTunnels)
                             })

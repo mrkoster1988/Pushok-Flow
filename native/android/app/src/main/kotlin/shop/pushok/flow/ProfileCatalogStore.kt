@@ -1,10 +1,14 @@
 package shop.pushok.flow
 
 import java.util.UUID
+import java.util.Collections
 
 /** No generated toString(): an accidental exception/log must never print a key. */
 class StoredWireGuardProfile(val id: String, val name: String, val config: String,
-    val subscriptionId: String? = null, val providerId: String? = null)
+    val subscriptionId: String? = null, val providerId: String? = null,
+    endpointCandidates: List<ManagedEndpointCandidate> = emptyList()) {
+    val endpointCandidates: List<ManagedEndpointCandidate> = Collections.unmodifiableList(endpointCandidates.toList())
+}
 
 class StoredSubscription(val id: String, val name: String, val url: String,
     val updatedAt: Long, val expiresAt: Long? = null,
@@ -90,11 +94,17 @@ class ProfileCatalogStore(
                     throw ProfileCatalogFailure("PROFILE_LOAD_FAILED")
                 }
                 val owner = catalog.subscriptions.firstOrNull { sub -> sub.id == it.subscriptionId }
-                if (owner?.format == SubscriptionFeed.MANAGED_WIREGUARD_FORMAT) {
+                if (SubscriptionFeed.isManaged(owner?.format)) {
                     if (it.providerId == null || !SubscriptionFeed.validProviderId(it.providerId)) {
                         throw ProfileCatalogFailure("PROFILE_LOAD_FAILED")
                     }
                 } else if (it.providerId != null) throw ProfileCatalogFailure("PROFILE_LOAD_FAILED")
+                if (it.endpointCandidates.isNotEmpty()) {
+                    if (owner?.format != SubscriptionFeed.MANAGED_WIREGUARD_V2_FORMAT)
+                        throw ProfileCatalogFailure("PROFILE_LOAD_FAILED")
+                    try { ManagedWireGuardEndpoints.validate(it.endpointCandidates, it.config) }
+                    catch (_: Exception) { throw ProfileCatalogFailure("PROFILE_LOAD_FAILED") }
+                }
             }
             catalog.subscriptions.forEach { sub ->
                 val owned = catalog.profiles.filter { it.subscriptionId == sub.id }
@@ -112,7 +122,7 @@ class ProfileCatalogStore(
                             throw ProfileCatalogFailure("PROFILE_LOAD_FAILED")
                         }
                     }
-                    SubscriptionFeed.MANAGED_WIREGUARD_FORMAT -> {
+                    SubscriptionFeed.MANAGED_WIREGUARD_FORMAT, SubscriptionFeed.MANAGED_WIREGUARD_V2_FORMAT -> {
                         if (sub.state !in setOf("active", "expired", "revoked") ||
                             sub.revision == null || sub.revision !in 1..SubscriptionFeed.MAX_REVISION ||
                             sub.expiresAt == null || sub.expiresAt <= 0 || sub.expiresAt % 1000 != 0L ||
@@ -198,19 +208,32 @@ class ProfileCatalogStore(
     }
 
     /** Called while the global tunnel-operation token is held, before changing the backend. */
-    fun validateActive(profileId: String, config: String) = synchronized(state.lock) {
+    fun validateActive(profileId: String, config: String,
+        endpointCandidates: List<ManagedEndpointCandidate>? = null) = synchronized(state.lock) {
         val catalog = readCatalog()
         val active = catalog.profiles.firstOrNull { it.id == catalog.activeProfileId }
-        if (active == null || active.id != profileId || active.config != config) {
+        if (active == null || active.id != profileId || active.config != config ||
+            (endpointCandidates != null && active.endpointCandidates != endpointCandidates)) {
             throw ProfileCatalogFailure("PROFILE_CHANGED")
         }
         // Recheck after Android permission approval, immediately before backend mutation.
         requireAvailable(catalog, active)
     }
 
+    /** Native-only metadata; callers hold the same operation gate used by validateActive. */
+    fun endpointCandidates(profileId: String, config: String): List<ManagedEndpointCandidate> = synchronized(state.lock) {
+        val catalog = readCatalog()
+        val active = catalog.profiles.firstOrNull { it.id == catalog.activeProfileId }
+        if (active == null || active.id != profileId || active.config != config) {
+            throw ProfileCatalogFailure("PROFILE_CHANGED")
+        }
+        requireAvailable(catalog, active)
+        active.endpointCandidates
+    }
+
     private fun requireAvailable(catalog: ProfileCatalog, profile: StoredWireGuardProfile) {
         val owner = catalog.subscriptions.firstOrNull { it.id == profile.subscriptionId } ?: return
-        if (owner.format != SubscriptionFeed.MANAGED_WIREGUARD_FORMAT) return
+        if (!SubscriptionFeed.isManaged(owner.format)) return
         if (owner.state == "revoked") throw ProfileCatalogFailure("SUBSCRIPTION_REVOKED")
         if (owner.state == "expired" || nowMillis() >= owner.expiresAt!!) {
             throw ProfileCatalogFailure("SUBSCRIPTION_EXPIRED")
@@ -292,7 +315,7 @@ class ProfileCatalogStore(
                 throw ProfileCatalogFailure("PROFILE_LIMIT_REACHED")
             }
             val id = newId()
-            val entries = feed.entries.map { StoredWireGuardProfile(newId(), it.name, it.config, id, it.providerId) }
+            val entries = feed.entries.map { StoredWireGuardProfile(newId(), it.name, it.config, id, it.providerId, it.endpointCandidates) }
             val sub = StoredSubscription(id, normalizedName, normalizedUrl, now,
                 feed.expiresAt, feed.usedBytes, feed.totalBytes, feed.skippedProfileCount,
                 feed.format, feed.state, feed.revision)
@@ -310,16 +333,18 @@ class ProfileCatalogStore(
             if (sub.url != expectedUrl) throw SubscriptionFailure("SUBSCRIPTION_CHANGED")
             validateFeed(feed, now)
             val existing = catalog.profiles.filter { it.subscriptionId == id }
-            // An established managed endpoint cannot bypass entitlement/revision rules by
-            // falling back to an ordinary legacy feed. Format changes require a new import.
-            if (sub.format != feed.format) throw SubscriptionFailure("SUBSCRIPTION_INVALID")
-            if (sub.format == SubscriptionFeed.MANAGED_WIREGUARD_FORMAT) {
+            // Only v1 -> v2 is a migration. The server keeps separate revision ledgers;
+            // a v2 number cannot be compared to the prior v1 number. Downgrades remain forbidden.
+            val upgrade = sub.format == SubscriptionFeed.MANAGED_WIREGUARD_FORMAT &&
+                feed.format == SubscriptionFeed.MANAGED_WIREGUARD_V2_FORMAT
+            if (sub.format != feed.format && !upgrade) throw SubscriptionFailure("SUBSCRIPTION_INVALID")
+            if (SubscriptionFeed.isManaged(sub.format) && !upgrade) {
                 if (feed.revision!! < sub.revision!! ||
                     (feed.revision == sub.revision && (feed.state != sub.state ||
                         feed.expiresAt != sub.expiresAt || feed.entries.size != existing.size ||
                         feed.entries.zip(existing).any { (entry, profile) ->
                             entry.providerId != profile.providerId || entry.name != profile.name ||
-                                entry.config != profile.config
+                                entry.config != profile.config || entry.endpointCandidates != profile.endpointCandidates
                         }))) throw SubscriptionFailure("SUBSCRIPTION_INVALID")
             }
             if (catalog.profiles.size - existing.size + feed.entries.size > MAX_PROFILES) {
@@ -328,7 +353,7 @@ class ProfileCatalogStore(
             val managedIds = existing.associateBy { it.providerId }
             val replacements = feed.entries.map { entry ->
                 val previous = managedIds[entry.providerId]
-                StoredWireGuardProfile(previous?.id ?: newId(), entry.name, entry.config, id, entry.providerId)
+                StoredWireGuardProfile(previous?.id ?: newId(), entry.name, entry.config, id, entry.providerId, entry.endpointCandidates)
             }
             val insertion = catalog.profiles.indexOfFirst { it.subscriptionId == id }
             val profiles = catalog.profiles.filter { it.subscriptionId != id }.toMutableList()
@@ -352,7 +377,7 @@ class ProfileCatalogStore(
 
     private fun validateFeed(feed: SubscriptionFeed.Parsed, now: Long) {
         if (now !in 0..SubscriptionPolicy.MAX_TIMESTAMP_MS) throw SubscriptionFailure("SUBSCRIPTION_INVALID")
-        if (feed.format != SubscriptionFeed.MANAGED_WIREGUARD_FORMAT) throw SubscriptionFailure("SUBSCRIPTION_UNSUPPORTED")
+        if (!SubscriptionFeed.isManaged(feed.format)) throw SubscriptionFailure("SUBSCRIPTION_UNSUPPORTED")
         SubscriptionFeed.validateManaged(feed)
     }
 }

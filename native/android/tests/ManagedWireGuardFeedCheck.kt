@@ -113,7 +113,7 @@ private fun exactEnvelopeAndStrictJson() {
     rejects { parse(document(profiles = "[" + entry().replace("\"protocol\":\"wireguard\",", "") + "]")) }
     rejects { parse(document(profiles = "[" + entry().replace("\"wireguard\"", "\"vless\"") + "]")) }
     rejects { parse(document(profiles = "[" + entry().replace("\"wireguard\"", "\"WIREGUARD\"") + "]")) }
-    for (version in listOf("2", "0", "9007199254740991")) rejects("SUBSCRIPTION_UNSUPPORTED") {
+    for (version in listOf("3", "0", "9007199254740991")) rejects("SUBSCRIPTION_UNSUPPORTED") {
         parse(document(version = version))
     }
     for (version in listOf("\"1\"", "1.0", "1e0", "true", "null")) rejects { parse(document(version = version)) }
@@ -256,11 +256,78 @@ private fun directParsedObjectsAreNotTrusted() {
     catch (_: UnsupportedOperationException) { }
 }
 
+private fun versionTwoCandidatesAreStrictAndPrivate() {
+    fun candidate(id: String = "primary", version: String = "1", family: String = "4",
+        address: String = "8.8.8.8", port: String = "51820") =
+        "{\"id\":${quote(id)},\"version\":$version,\"family\":$family,\"address\":${quote(address)},\"port\":$port}"
+    fun v2(candidates: String = "[${candidate()}]") = document(version = "2",
+        profiles = "[" + entry().dropLast(1) + ",\"endpoint_candidates\":$candidates}]")
+    val ipv4 = candidate()
+    val ipv6 = candidate("secondary", family = "6", address = "2606:4700:4700::1111")
+    val feed = parse(v2("[$ipv6,$ipv4]"))
+    check(feed.format == SubscriptionFeed.MANAGED_WIREGUARD_V2_FORMAT)
+    val candidates = feed.entries.single().endpointCandidates
+    check(candidates.map { it.family } == listOf(6, 4)) // Preserve the exact provider order in storage.
+    check(candidates[0].id == "secondary" && candidates[1].version == 1L)
+    check(parse(v2("[]")).entries.single().endpointCandidates.isEmpty())
+    check(parse(document(version = "2", state = "expired")).entries.isEmpty())
+    rejects { parse(document(version = "2")) } // v2 requires the array even when no candidate is known.
+    rejects { parse(v2().replace("\"version\":2,", "\"version\":1,")) }
+    for (value in listOf("null", "{}", "[null]", "[$ipv4,$ipv6,$ipv4]", "[$ipv4,$ipv4]",
+        "[$ipv4,${candidate("other")}]", "[$ipv4,${candidate(family = "6", address = "2606:4700:4700::1111")}]"))
+        rejects { parse(v2(value)) }
+    for (version in listOf("0", "-1", "9007199254740992", "1.0", "1e0", "\"1\"", "true", "null"))
+        rejects { parse(v2("[${candidate(version = version)}]")) }
+    check(parse(v2("[${candidate(version = SubscriptionFeed.MAX_REVISION.toString())}]")).entries.size == 1)
+    for (port in listOf("0", "65536", "51821", "-1", "1.0", "\"51820\"", "null"))
+        rejects { parse(v2("[${candidate(port = port)}]")) }
+    for (family in listOf("0", "5", "\"4\"", "4.0", "true", "null"))
+        rejects { parse(v2("[${candidate(family = family)}]")) }
+    for (id in listOf("", "secret/endpoint", "A".repeat(65))) rejects { parse(v2("[${candidate(id)}]")) }
+    for (field in listOf("id", "version", "family", "address", "port")) {
+        rejects { parse(v2("[" + ipv4.replaceFirst("{", "{${quote(field)}:null,") + "]")) }
+    }
+    rejects { parse(v2("[" + ipv4.dropLast(1) + ",\"unknown\":true}]")) }
+    rejects { parse(v2("[" + ipv4.replace("\"family\":4,", "") + "]")) }
+
+    val invalidV4 = listOf("0.1.1.1", "10.0.0.1", "100.64.0.1", "100.127.255.255", "127.0.0.1",
+        "169.254.1.1", "172.16.0.1", "172.31.255.255", "192.0.0.9", "192.0.2.1", "192.88.99.1",
+        "192.168.1.1", "198.18.0.1", "198.19.255.255", "198.51.100.1", "203.0.113.1", "224.0.0.1",
+        "240.0.0.1", "255.255.255.255", "8.08.8.8", "8.8.8", "134744072", "0x08080808", "8.8.8.8 ",
+        "vpn.example.org", "[8.8.8.8]", "8.8.8.8:51820", "2606:4700:4700::1111")
+    val invalidV6 = listOf("::", "::1", "::8.8.8.8", "::ffff:8.8.8.8", "64:ff9b::808:808", "fc00::1",
+        "fe80::1", "ff02::1", "2001::1", "2001:1ff::1", "2001:db8::1", "2002:808:808::1", "3fff::1",
+        "3fff:fff::1", "4000::1", "2606:4700:4700:0:0:0:0:1111", "2606:4700:4700::01111",
+        "2A01:4f8::1", "[2606:4700:4700::1111]", "2606:4700:4700::1111%wlan0", "8.8.8.8")
+    for (address in invalidV4) rejects { parse(v2("[${candidate(address = address)}]")) }
+    for (address in invalidV6) rejects { parse(v2("[${candidate(family = "6", address = address)}]")) }
+    for (address in listOf("8.8.8.8", "100.63.255.255", "100.128.0.1", "172.15.255.255", "172.32.0.1",
+        "192.0.1.1", "192.88.98.1", "198.17.255.255", "198.20.0.1", "223.255.255.255"))
+        check(parse(v2("[${candidate(address = address)}]")).entries.size == 1)
+    for (address in listOf("2001:200::1", "2001:4860:4860::8888", "2a01:4f8:1:2:3:4:5:6",
+        "2606:4700:4700::1111", "3ffe::1", "3fff:1000::1"))
+        check(parse(v2("[${candidate(family = "6", address = address)}]")).entries.size == 1)
+    val mutable = candidates.toMutableList()
+    val saved = SubscriptionFeed.Entry("Device", config(), "device", mutable)
+    mutable.clear()
+    check(saved.endpointCandidates == candidates)
+    try { (saved.endpointCandidates as MutableList).clear(); error("Mutable endpoint snapshot") }
+    catch (_: UnsupportedOperationException) { }
+    for (secret in listOf("secondary", "primary", "2606:4700:4700::1111", "8.8.8.8"))
+        check(!(feed.toString() + saved.toString() + candidates.toString()).contains(secret))
+    rejects { SubscriptionFeed.validateManaged(SubscriptionFeed.Parsed(listOf(saved), null,
+        1_800_000_000_000L, null, null, format = SubscriptionFeed.MANAGED_WIREGUARD_FORMAT, revision = 1)) }
+    val forged = SubscriptionFeed.Entry("Device", config(), "device", listOf(candidates[0].copy(port = 1)))
+    rejects { SubscriptionFeed.validateManaged(SubscriptionFeed.Parsed(listOf(forged), null,
+        1_800_000_000_000L, null, null, format = SubscriptionFeed.MANAGED_WIREGUARD_V2_FORMAT, revision = 1)) }
+}
+
 fun main() {
     statesAndBounds()
     exactEnvelopeAndStrictJson()
     entriesAndEffectiveDuplicates()
     realWireGuardGrammarAndClientRequirements()
     directParsedObjectsAreNotTrusted()
+    versionTwoCandidatesAreStrictAndPrivate()
     println("Managed WireGuard feed strict JSON, upstream parser and redaction checks passed")
 }

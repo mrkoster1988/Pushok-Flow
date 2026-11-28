@@ -53,7 +53,7 @@ internal class ManagedWireGuardRecovery(
             ?.firstOrNull { it["id"] == profileId } ?: return
         val subscriptionId = selected["subscriptionId"] as? String ?: return
         val subscription = store.subscriptionRecords().firstOrNull { it.id == subscriptionId } ?: return
-        if (subscription.format != SubscriptionFeed.MANAGED_WIREGUARD_FORMAT) return
+        if (!SubscriptionFeed.isManaged(subscription.format)) return
         exclusions = routeExclusions.toSet()
         val token = policy.start(profileId, subscriptionId)
         scheduled = timer.scheduleWithFixedDelay({ check(token) }, 20, 30, TimeUnit.SECONDS)
@@ -124,7 +124,7 @@ internal class ManagedWireGuardRecovery(
             val selected = profiles.firstOrNull { it["id"] == profileId } ?: return
             val subscriptionId = selected["subscriptionId"] as? String ?: return
             val source = store.subscriptionRecords().firstOrNull { it.id == subscriptionId } ?: return
-            if (source.format != SubscriptionFeed.MANAGED_WIREGUARD_FORMAT) return
+            if (!SubscriptionFeed.isManaged(source.format)) return
             val now = System.currentTimeMillis()
             val valid = source.state == "active" && (source.expiresAt ?: 0L) > now
             val authorized = if (!valid) true else try {
