@@ -2,7 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'design/pushok_theme.dart';
 import 'models/app_version.dart';
-import 'dart:io' show Platform, Socket, SocketException;
+import 'dart:io' show Platform;
 import 'platform/app_updates.dart';
 import 'dart:async' show Timer, unawaited;
 import 'platform/android_app_routes.dart';
@@ -354,8 +354,8 @@ class _FlowHomeState extends State<FlowHome> with WidgetsBindingObserver {
   /// catalog starts the verified account → Shop → import → connect sequence.
   void _handlePowerTap() {
     _linkEpoch++;
-    _lastPing = null;
-    _pingMs = null;
+    _latencyInterval = null;
+    _latencyMs = null;
     if (!_canToggleTunnel) return;
     if (_ownsTunnel || _profiles?.activeProfile != null) {
       unawaited(_toggleTunnel());
@@ -449,9 +449,9 @@ class _FlowHomeState extends State<FlowHome> with WidgetsBindingObserver {
   }
 
   bool _updateOffered = false;
-  int? _pingMs;
-  bool _pingPending = false;
-  DateTime? _lastPing;
+  int? _latencyMs;
+  bool _latencyPending = false;
+  Stopwatch? _latencyInterval;
   int _linkEpoch = 0;
 
   Future<void> _homeUpdateStatus() async {
@@ -464,27 +464,29 @@ class _FlowHomeState extends State<FlowHome> with WidgetsBindingObserver {
     } catch (_) { /* Offline: retain the last confirmed update state. */ }
   }
 
-  Future<void> _measurePing() async {
-    if (!Platform.isAndroid || !_foreground || !_tunnelConfirmed || _pingPending) return;
-    final now = DateTime.now();
-    if (_lastPing != null && now.difference(_lastPing!) < const Duration(seconds: 8)) return;
-    _lastPing = now;
+  Future<void> _measureLatency() async {
+    if (!_isAndroid || !_foreground || !_tunnelConfirmed || _latencyPending) return;
+    if (_latencyInterval != null &&
+        _latencyInterval!.elapsed < const Duration(seconds: 8)) return;
+    _latencyInterval = Stopwatch()..start();
     final epoch = _linkEpoch;
-    _pingPending = true;
-    Socket? socket;
-    int? elapsed;
+    final statusEpoch = _statusEpoch;
+    final intent = _tunnelIntentEpoch;
+    final profileId = _profiles?.activeProfile?.id;
+    _latencyPending = true;
+    // The previous sample must not remain visible while a new route is checked.
+    if (_latencyMs != null) setState(() => _latencyMs = null);
     try {
-      final clock = Stopwatch()..start();
-      socket = await Socket.connect('pushok.shop', 443, timeout: const Duration(seconds: 3));
-      elapsed = clock.elapsedMilliseconds;
-    } on SocketException {
-      elapsed = null;
-    } finally {
-      socket?.destroy();
-      _pingPending = false;
-      if (mounted && _foreground && _tunnelConfirmed && epoch == _linkEpoch && _pingMs != elapsed) {
-        setState(() => _pingMs = elapsed);
+      // Native code resolves and connects through one captured, owned tunnel
+      // Network. A failed/unknown route never falls back to a Dart socket.
+      final sample = await WireGuardTunnel.measureTunnelLatency(isAndroid: _isAndroid);
+      if (mounted && _foreground && _tunnelConfirmed && epoch == _linkEpoch &&
+          statusEpoch == _statusEpoch && intent == _tunnelIntentEpoch &&
+          profileId == _profiles?.activeProfile?.id) {
+        setState(() => _latencyMs = sample.durationMs);
       }
+    } finally {
+      _latencyPending = false;
     }
   }
 
@@ -502,8 +504,8 @@ class _FlowHomeState extends State<FlowHome> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _linkEpoch++;
-    _lastPing = null;
-    _pingMs = null;
+    _latencyInterval = null;
+    _latencyMs = null;
     _foreground = state == AppLifecycleState.resumed;
     if (state == AppLifecycleState.resumed) {
       _startHealthPolling();
@@ -1114,10 +1116,11 @@ class _FlowHomeState extends State<FlowHome> with WidgetsBindingObserver {
       if (mounted) {
         setState(() => _statusRefreshing = false);
         if (_tunnelConfirmed) {
-          unawaited(_measurePing());
+          unawaited(_measureLatency());
         } else {
           _linkEpoch++;
-          _pingMs = null;
+          _latencyInterval = null;
+          _latencyMs = null;
         }
         _notifyInformation();
         // Coalesce a resume/connect refresh behind an older in-flight sample.
@@ -1748,7 +1751,7 @@ class _FlowHomeState extends State<FlowHome> with WidgetsBindingObserver {
             ? _openPushokHub : null,
       ),
       Padding(padding: const EdgeInsets.only(top: 10), child: FlowConnectionVitals(
-        pingMs: _tunnelConfirmed ? _pingMs : null,
+        latencyMs: _tunnelConfirmed ? _latencyMs : null,
         renew: _isAndroid && _homeAccountAuthorized && _foreground
             ? () => _homeAccountKey.currentState?.openRenewal() : null,
         selected: _profiles?.activeProfile,

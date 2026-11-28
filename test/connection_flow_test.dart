@@ -41,6 +41,15 @@ Map<String, Object?> _recoverySnapshot(String phase) => {
   'ownsTunnel': true, 'state': phase,
 };
 
+Map<String, Object?> _latency(int durationMs, {String family = 'ipv4'}) => {
+  'schemaVersion': 1,
+  'status': 'ok',
+  'kind': 'tcp_connect',
+  'target': 'pushok_shop',
+  'durationMs': durationMs,
+  'ipFamily': family,
+};
+
 const _firstProfileId = '11111111-1111-4111-8111-111111111111';
 const _secondProfileId = '22222222-2222-4222-8222-222222222222';
 
@@ -93,6 +102,8 @@ class _AndroidBridge {
   Completer<String?>? loadGate;
   Completer<String>? privacyGate;
   Completer<Object?>? statusGate;
+  Completer<Object?>? latencyGate;
+  Object? latencyResult;
   Completer<String?>? importGate;
   String? importedProfile = _profile;
   final privacyTokens = <String>{};
@@ -120,6 +131,9 @@ class _AndroidBridge {
         return null;
       case 'aiFeedbackSummary':
         return <String, int>{};
+      case 'measureTunnelLatency':
+        if (latencyGate != null) return await latencyGate!.future;
+        return latencyResult;
       case 'savedProfileExists':
         if (failProfileExists) throw PlatformException(code: 'PROFILE_LOAD_FAILED');
         return savedProfile != null;
@@ -614,6 +628,86 @@ void main() {
       bridge.connectGate!.complete();
       await tester.pumpAndSettle();
       expect(find.text('Туннель включён'), findsOneWidget);
+    });
+  });
+
+  testWidgets('Home shows only the typed native tunnel TCP measurement', (tester) async {
+    bridge.savedProfile = _profile;
+    bridge.connected = true;
+    bridge.latencyResult = _latency(47, family: 'ipv6');
+    await _withApp(tester, () async {
+      expect(find.text('Отклик'), findsOneWidget);
+      expect(find.text('Пинг'), findsNothing);
+      expect(find.text('47 мс'), findsOneWidget);
+      expect(bridge.named('measureTunnelLatency'), hasLength(1));
+      expect(bridge.named('measureTunnelLatency').single.arguments, isNull);
+      expect(tester.takeException(), isNull);
+    });
+  });
+
+  testWidgets('Stop and reconnect discard the previous tunnel TCP measurement', (tester) async {
+    bridge.savedProfile = _profile;
+    bridge.connected = true;
+    final pending = Completer<Object?>();
+    bridge.latencyGate = pending;
+    await _withApp(tester, () async {
+      expect(bridge.named('measureTunnelLatency'), hasLength(1));
+      await tester.tap(find.byKey(const Key('pushok_connect_button')));
+      await tester.pumpAndSettle();
+      expect(bridge.named('disconnectWireGuard'), hasLength(1));
+      await tester.tap(find.byKey(const Key('pushok_connect_button')));
+      await tester.pumpAndSettle();
+      expect(bridge.named('connectWireGuard'), hasLength(1));
+      expect(find.text('Туннель включён'), findsOneWidget);
+      pending.complete(_latency(777));
+      await tester.pumpAndSettle();
+      expect(find.text('777 мс'), findsNothing);
+      expect(find.text('Туннель включён'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+  });
+
+  testWidgets('A pre-background TCP measurement cannot appear in the resumed session', (tester) async {
+    bridge.savedProfile = _profile;
+    bridge.connected = true;
+    final pending = Completer<Object?>();
+    bridge.latencyGate = pending;
+    await _withApp(tester, () async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      await tester.pump();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(bridge.named('measureTunnelLatency'), hasLength(1));
+      bridge.latencyGate = null;
+      pending.complete(_latency(777));
+      await tester.pumpAndSettle();
+      expect(find.text('777 мс'), findsNothing);
+
+      bridge.latencyResult = _latency(31);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.text('31 мс'), findsOneWidget);
+      expect(bridge.named('measureTunnelLatency'), hasLength(2));
+      expect(tester.takeException(), isNull);
+    });
+  });
+
+  testWidgets('Unavailable measurement after resume cannot revive the previous latency', (tester) async {
+    bridge.savedProfile = _profile;
+    bridge.connected = true;
+    bridge.latencyResult = _latency(55);
+    await _withApp(tester, () async {
+      expect(find.text('55 мс'), findsOneWidget);
+      bridge.latencyResult = null;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.text('55 мс'), findsNothing);
+      expect(find.text('0 мс'), findsNothing);
+      expect(find.text('Туннель включён'), findsOneWidget);
+      expect(bridge.named('measureTunnelLatency'), hasLength(2));
+      expect(tester.takeException(), isNull);
     });
   });
 
