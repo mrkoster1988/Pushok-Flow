@@ -35,10 +35,27 @@ java -jar "$out/tunnel-internet-tests.jar"
 kotlinc native/android/app/src/main/kotlin/shop/pushok/flow/BoundedNetworkCall.kt \
   native/android/app/src/main/kotlin/shop/pushok/flow/TunnelInternetPolicy.kt \
   native/android/app/src/main/kotlin/shop/pushok/flow/TunnelInternetProbe.kt \
+  native/android/app/src/main/kotlin/shop/pushok/flow/OwnedTunnelNetwork.kt \
   native/android/app/src/main/kotlin/shop/pushok/flow/TunnelInternet.kt \
   native/android/tests/tunnel_internet_stubs/*.kt native/android/tests/TunnelInternetAndroidCheck.kt \
   -include-runtime -d "$out/tunnel-internet-android-tests.jar"
 java -jar "$out/tunnel-internet-android-tests.jar"
+kotlinc native/android/app/src/main/kotlin/shop/pushok/flow/BoundedNetworkCall.kt \
+  native/android/app/src/main/kotlin/shop/pushok/flow/TunnelInternetPolicy.kt \
+  native/android/app/src/main/kotlin/shop/pushok/flow/TunnelLatencyProbe.kt \
+  native/android/app/src/main/kotlin/shop/pushok/flow/TunnelLatencyObservation.kt \
+  native/android/app/src/main/kotlin/shop/pushok/flow/ProfileOperationGate.kt \
+  native/android/tests/TunnelLatencyCheck.kt -include-runtime -d "$out/tunnel-latency-tests.jar"
+java -jar "$out/tunnel-latency-tests.jar"
+kotlinc native/android/app/src/main/kotlin/shop/pushok/flow/BoundedNetworkCall.kt \
+  native/android/app/src/main/kotlin/shop/pushok/flow/TunnelInternetPolicy.kt \
+  native/android/app/src/main/kotlin/shop/pushok/flow/OwnedTunnelNetwork.kt \
+  native/android/app/src/main/kotlin/shop/pushok/flow/TunnelLatencyProbe.kt \
+  native/android/app/src/main/kotlin/shop/pushok/flow/TunnelLatencyObservation.kt \
+  native/android/app/src/main/kotlin/shop/pushok/flow/TunnelLatency.kt \
+  native/android/tests/tunnel_internet_stubs/*.kt native/android/tests/TunnelLatencyAndroidCheck.kt \
+  -include-runtime -d "$out/tunnel-latency-android-tests.jar"
+java -jar "$out/tunnel-latency-android-tests.jar"
 kotlinc native/android/app/src/main/kotlin/shop/pushok/flow/TunnelConnectionSession.kt \
   native/android/tests/TunnelConnectionSessionCheck.kt -include-runtime -d "$out/connection-session-tests.jar"
 java -jar "$out/connection-session-tests.jar"

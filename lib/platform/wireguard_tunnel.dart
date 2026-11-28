@@ -1,6 +1,10 @@
+import 'dart:async';
+import 'dart:io';
+
 import 'package:flutter/services.dart';
 
 import 'tunnel_diagnostics.dart';
+import 'tunnel_latency.dart';
 import 'wireguard_profiles.dart';
 import 'profile_import.dart';
 
@@ -77,6 +81,27 @@ class WireGuardTunnel {
 
   static Future<TunnelDiagnostics> diagnostics() async =>
       TunnelDiagnostics.fromPlatform(await _channel.invokeMethod<Object?>('vpnStatus'));
+
+  /// Native code owns network binding, route validation and the three-second
+  /// probe deadline. Channel failures never preserve an old latency result.
+  static Future<TunnelLatencyMeasurement> measureTunnelLatency({bool? isAndroid}) async {
+    if (!(isAndroid ?? Platform.isAndroid)) {
+      return const TunnelLatencyMeasurement.unavailable();
+    }
+    try {
+      final raw = await _channel.invokeMethod<Object?>('measureTunnelLatency')
+          .timeout(const Duration(seconds: 4));
+      return TunnelLatencyMeasurement.fromPlatform(raw);
+    } on MissingPluginException {
+      return const TunnelLatencyMeasurement.unavailable();
+    } on PlatformException {
+      return const TunnelLatencyMeasurement.unavailable();
+    } on TimeoutException {
+      return const TunnelLatencyMeasurement.unavailable();
+    } catch (_) {
+      return const TunnelLatencyMeasurement.unavailable();
+    }
+  }
 
   static Future<void> disconnect() async {
     await _channel.invokeMethod('disconnectWireGuard');

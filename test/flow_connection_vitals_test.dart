@@ -33,6 +33,10 @@ Widget _screen(SubscriptionStatus lease, {
   TunnelDiagnostics diagnostics = const TunnelDiagnostics.unavailable(),
   bool diagnosticsCurrent = false,
   bool confirmedConnected = false,
+  int? latencyMs,
+  bool connecting = false,
+  bool nativeBusy = false,
+  TunnelRecovery recovery = TunnelRecovery.none,
 }) => MaterialApp(
       home: Scaffold(
         body: FlowConnectionVitals(
@@ -46,16 +50,58 @@ Widget _screen(SubscriptionStatus lease, {
           diagnostics: diagnostics,
           diagnosticsCurrent: diagnosticsCurrent,
           confirmedConnected: confirmedConnected,
-          connecting: false,
-          nativeBusy: false,
+          latencyMs: latencyMs,
+          connecting: connecting,
+          nativeBusy: nativeBusy,
           ownsTunnel: diagnostics.ownsTunnel,
-          recovery: TunnelRecovery.none,
+          recovery: recovery,
           isAndroid: true,
         ),
       ),
     );
 
 void main() {
+  testWidgets('TCP latency is named accurately and requires a current active tunnel', (tester) async {
+    const active = TunnelDiagnostics(isKnown: true, connected: true);
+    await tester.pumpWidget(_screen(_lease('active', 4102444800000),
+      diagnostics: active, diagnosticsCurrent: true, confirmedConnected: true,
+      latencyMs: 42));
+    expect(find.text('Отклик'), findsOneWidget);
+    expect(find.text('Пинг'), findsNothing);
+    expect(find.text('42 мс'), findsOneWidget);
+
+    await tester.pumpWidget(_screen(_lease('active', 4102444800000),
+      diagnostics: active, confirmedConnected: true, latencyMs: 42));
+    expect(find.text('42 мс'), findsNothing);
+
+    await tester.pumpWidget(_screen(_lease('active', 4102444800000),
+      diagnostics: active, diagnosticsCurrent: true, latencyMs: 42));
+    expect(find.text('42 мс'), findsNothing);
+  });
+
+  for (final mode in ['connecting', 'busy', 'recovery', 'invalid']) {
+    testWidgets('Latency is hidden while $mode even if the caller retains a value', (tester) async {
+      await tester.pumpWidget(_screen(_lease('active', 4102444800000),
+        diagnostics: const TunnelDiagnostics(isKnown: true, connected: true),
+        diagnosticsCurrent: true, confirmedConnected: true,
+        latencyMs: mode == 'invalid' ? -1 : 42,
+        connecting: mode == 'connecting', nativeBusy: mode == 'busy',
+        recovery: mode == 'recovery' ? TunnelRecovery.reconnecting : TunnelRecovery.none));
+      expect(find.text('42 мс'), findsNothing);
+      expect(find.text('-1 мс'), findsNothing);
+      expect(find.text('0 мс'), findsNothing);
+    });
+  }
+
+  testWidgets('A caller cannot display latency without tunnel ownership', (tester) async {
+    await tester.pumpWidget(_screen(_lease('active', 4102444800000),
+      diagnostics: const TunnelDiagnostics(isKnown: true, connected: true,
+        ownsTunnel: false), diagnosticsCurrent: true, confirmedConnected: true,
+      latencyMs: 42));
+    expect(find.text('42 мс'), findsNothing);
+    expect(find.text('0 мс'), findsNothing);
+  });
+
   testWidgets('An unguarded failed tunnel is retained and automatic handover is explained', (tester) async {
     await tester.pumpWidget(_screen(_lease('active', 4102444800000),
       diagnostics: const TunnelDiagnostics(isKnown: true, connected: true,

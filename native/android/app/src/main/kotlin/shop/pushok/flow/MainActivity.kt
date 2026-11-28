@@ -29,6 +29,7 @@ open class MainActivity : FlutterActivity() {
         val token: Long, val intent: Long, val lease: FlowShopSessionLease?)
     private var pending: PendingTunnelRequest? = null
     private var preparingConnection: MethodChannel.Result? = null
+    private val latencyLifecycle = TunnelLatencyLifecycle()
     // The tunnel must outlive Activity recreation (rotation / process UI rebuild).
     // GoBackend.getState compares the Tunnel object by identity.
     private object Session {
@@ -304,6 +305,7 @@ open class MainActivity : FlutterActivity() {
 
     override fun onResume() {
         super.onResume()
+        latencyLifecycle.resume()
         appUpdates.setForeground(true)
         flowAccount.setForeground(true)
         routeRecommendations.setForeground(true)
@@ -311,6 +313,7 @@ open class MainActivity : FlutterActivity() {
     }
 
     override fun onPause() {
+        latencyLifecycle.pause()
         appUpdates.setForeground(false)
         flowAccount.setForeground(false)
         routeRecommendations.setForeground(false)
@@ -485,6 +488,7 @@ open class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        latencyLifecycle.destroy()
         profileImport.dispose()
         appUpdates.dispose()
         flowAccount.dispose()
@@ -688,6 +692,22 @@ open class MainActivity : FlutterActivity() {
                             runOnUiThread {
                                 result.success(if (observation != null &&
                                     Session.operationInProgress.isObservationCurrent(observation)) status else "unknown")
+                            }
+                        }
+                    }
+                    "measureTunnelLatency" -> {
+                        val lifecycle = latencyLifecycle.capture()
+                        val operation = Session.operationInProgress.captureObservation()
+                        if (lifecycle == null || operation == null) {
+                            result.success(TunnelLatencyResult.unavailable.toPlatform())
+                        } else {
+                            TunnelLatency.submit(applicationContext, {
+                                latencyLifecycle.isCurrent(lifecycle) &&
+                                    Session.operationInProgress.isObservationCurrent(operation) && readTunnelOccupied()
+                            }) { observation ->
+                                runOnUiThread {
+                                    result.success(observation.currentResult().toPlatform())
+                                }
                             }
                         }
                     }

@@ -6,7 +6,7 @@ import '../platform/subscriptions.dart';
 import '../platform/tunnel_diagnostics.dart';
 import '../platform/wireguard_profiles.dart';
 
-/// Truthful home-only summary. No invented ping, expiry or tunnel health.
+/// Truthful home-only summary. No invented latency, expiry or tunnel health.
 class FlowConnectionVitals extends StatelessWidget {
   const FlowConnectionVitals({
     super.key,
@@ -18,7 +18,7 @@ class FlowConnectionVitals extends StatelessWidget {
     required this.ownsTunnel,
     required this.recovery,
     required this.isAndroid,
-    this.pingMs,
+    this.latencyMs,
     this.renew,
     this.selected,
     this.subscriptions,
@@ -26,7 +26,7 @@ class FlowConnectionVitals extends StatelessWidget {
     this.selectionCurrent = false,
   });
 
-  final int? pingMs;
+  final int? latencyMs;
   final VoidCallback? renew;
   final TunnelDiagnostics diagnostics;
   final bool diagnosticsCurrent;
@@ -134,6 +134,9 @@ class FlowConnectionVitals extends StatelessWidget {
         : '—';
     final traffic = fresh ? '↓ ' + formatBytes(sample.rxBytes) + ' ↑ ' +
         formatBytes(sample.txBytes) : '—';
+    final latency = confirmedConnected && diagnosticsCurrent && ownsTunnel &&
+        !connecting && !nativeBusy && !recovering && latencyMs != null &&
+        latencyMs! >= 0 && latencyMs! <= 3000 ? '$latencyMs мс' : '—';
     return PushokPanel(child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -155,7 +158,7 @@ class FlowConnectionVitals extends StatelessWidget {
         ]]),
         const SizedBox(height: 11),
         Row(children: [
-          _metric('Пинг', pingMs == null ? '—' : '$pingMs мс', Icons.speed_outlined),
+          _metric('Отклик', latency, Icons.speed_outlined),
           const SizedBox(width: 10),
           _metric(_selectedSubscription?.name == 'Гостевой доступ Pushok' ? 'Гостевой доступ' : 'Срок подписки', _expires, Icons.event_available_outlined),
         ]),

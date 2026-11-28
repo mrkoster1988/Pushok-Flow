@@ -83,9 +83,10 @@ class FlowHelpPage extends StatelessWidget {
           const Text('Показатели и диагностика',
             style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
           const SizedBox(height: 9),
-          const Text('Пинг показывает время подключения к pushok.shop по TCP. '
-            'Прочерк означает, что замера пока нет. Возраст последнего '
-            'обмена ключами — не пинг. Срок доступа относится '
+          const Text('Отклик — время TCP-подключения к pushok.shop через Flow, '
+            'без времени поиска адреса DNS. Это не замер скорости загрузки. '
+            'Прочерк означает, что актуального замера нет. Возраст последнего '
+            'обмена ключами показан отдельно. Срок доступа относится '
             'только к выбранному профилю.',
             style: TextStyle(color: PushokPalette.muted)),
           const SizedBox(height: 12),
