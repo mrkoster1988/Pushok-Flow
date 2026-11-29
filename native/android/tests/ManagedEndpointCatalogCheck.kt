@@ -158,7 +158,51 @@ private fun v3RefreshKeepsIdentityAndDoesNotConfuseProofWithEntitlement() {
     check(direct.store.metadata()["activeProfileId"] == directSelected)
 }
 
+private fun providerDenialPreservesLedgerAndEndpointLease() {
+    val fixture = EndpointCatalogFixture()
+    val store = fixture.store
+    val feed = endpointFeed(3, 7, listOf(candidate4, candidate6), generatedAt = 1_000,
+        validUntil = 9_000, receipt = ManagedEndpointReceipt(ManagedEndpointClockSample("boot:15", 100_000), "a".repeat(32)))
+    val id = store.importSubscription("Managed", endpointUrl, feed, 1)
+    val selected = store.metadata()["activeProfileId"] as String
+    val lease = store.endpointLease(selected, endpointConfig)
+    store.save(endpointConfig, name = "Manual", createNew = true)
+    val manual = (store.metadata()["profiles"] as List<*>).map { it as Map<*, *> }
+        .first { it["subscriptionId"] == null }["id"] as String
+    val other = store.importSubscription("Unrelated", "$endpointUrl/other", endpointFeed(2, 1), 1)
+    val before = fixture.writes
+    store.denySubscription(id, endpointUrl)
+    check(fixture.writes == before + 1)
+    store.denySubscription(id, endpointUrl)
+    check(fixture.writes == before + 1)
+    val denied = store.subscriptionRecords().first { it.id == id }
+    check(denied.accessDenied && denied.state == "active" && denied.revision == 7L && denied.updatedAt == 1L)
+    check(fixture.last!!.profiles.first { it.id == selected }.endpointLease == lease)
+    for (action in listOf<() -> Unit>({ store.load(selected) }, { store.select(selected) },
+        { store.validateActive(selected, endpointConfig) }, { store.endpointCandidates(selected, endpointConfig) },
+        { store.endpointLease(selected, endpointConfig) })) rejectsEndpoint("SUBSCRIPTION_REVOKED", action)
+    check(store.load(manual) == endpointConfig)
+    check(!store.subscriptionRecords().first { it.id == other }.accessDenied)
+    val metadata = (store.subscriptions()["subscriptions"] as List<*>).map { it as Map<*, *> }
+    check(metadata.first { it["id"] == id }["state"] == "revoked")
+    check(metadata.first { it["id"] == id }["profileCount"] == 0)
+    check(metadata.first { it["id"] == other }["profileCount"] == 1)
+    val profiles = (store.metadata()["profiles"] as List<*>).map { it as Map<*, *> }
+    check(profiles.first { it["id"] == selected }["accessDenied"] == true)
+    check(profiles.filter { it["id"] != selected }.none { it.containsKey("accessDenied") })
+    rejectsEndpoint("SUBSCRIPTION_INVALID") {
+        store.refreshSubscription(id, endpointUrl, endpointFeed(3, 7, listOf(candidate4),
+            generatedAt = 1_000, validUntil = 9_000), 2)
+    }
+    check(store.subscriptionRecords().first { it.id == id }.accessDenied)
+    store.refreshSubscription(id, endpointUrl, feed, 3)
+    check(!store.subscriptionRecords().first { it.id == id }.accessDenied)
+    check(store.load(selected) == endpointConfig && store.endpointLease(selected, endpointConfig) == lease)
+    check((store.metadata()["profiles"] as List<*>).map { it as Map<*, *> }.none { it.containsKey("accessDenied") })
+}
+
 fun main() {
+    providerDenialPreservesLedgerAndEndpointLease()
     migrateWithoutLosingIdentityAndFenceDowngrades()
     v2RetainsEntitlementAndAtomicValidation()
     v3RefreshKeepsIdentityAndDoesNotConfuseProofWithEntitlement()

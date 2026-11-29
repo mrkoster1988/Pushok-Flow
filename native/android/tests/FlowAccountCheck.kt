@@ -209,7 +209,7 @@ fun main() {
             }
         }, commit)
     }
-    check(FlowAccountPolicy.record(issuingStore.value)["version"] == 2)
+    check(FlowAccountPolicy.record(issuingStore.value)["version"] == 3)
     var revokes = 0
     val revoke = FlowAccountRemote { method, path, bearer, body ->
         check(method == "POST" && path == "/logout" && bearer == token && body == emptyMap<String, Any?>())
@@ -302,7 +302,68 @@ fun main() {
     failure("FLOW_PROTOCOL_UNSUPPORTED") { FlowAccountPolicy.profile(profile + ("phone" to "+123")) }
     failure("FLOW_PROTOCOL_UNSUPPORTED") { FlowAccountPolicy.profile(profile + ("wallet" to mapOf("RUB" to 1.2, "BONUS" to 0, "XTR" to 0))) }
     failure("FLOW_PROTOCOL_UNSUPPORTED") { FlowAccountPolicy.profile(profile + ("display_name" to "name\nsecret")) }
-    check(cached.metadata(now).keys == setOf("state", "busy", "errorCode", "pending", "profile", "refreshedAt", "sessionExpiresAt", "stale"))
+    check(cached.metadata(now).keys == setOf("state", "busy", "errorCode", "pending", "profile", "refreshedAt", "sessionExpiresAt", "stale", "connectionRemembered"))
     check(cached.metadata(now)["profile"] == cached.session!!.profile!!.metadata())
+
+    // Natural API expiry removes all read credentials and sensitive account
+    // data, while retaining only the verified owner for an existing Shop feed.
+    val owner = cached.session!!.profile!!.id
+    val expiredSession = cached.copy(session = cached.session.copy(expiresAt = now - 1))
+    val retainedStore = AccountMemoryStore().apply { value = expiredSession }
+    val retained = FlowAccountSessionManager(retainedStore) { now }
+    failure("FLOW_SESSION_EXPIRED") { retained.execute("status", noRemote, commit) }
+    check(retainedStore.value == FlowAccountRecord(connectionOwnerId = owner))
+    check(retained.record.metadata(now)["state"] == "signed_out")
+    check(retained.record.metadata(now)["connectionRemembered"] == true)
+    check(retained.record.metadata(now)["profile"] == null)
+    check(retained.record.metadata(now)["sessionExpiresAt"] == null)
+    check(!retained.record.metadata(now).toString().contains(owner))
+    val cold = FlowAccountSessionManager(retainedStore) { now }
+    cold.execute("status", noRemote, commit)
+    cold.execute("refresh", noRemote, commit) // Never reuse an expired token for /me.
+    check(cold.record.connectionOwnerId == owner)
+    cold.execute("logout", noRemote, commit)
+    check(retainedStore.value == FlowAccountRecord())
+
+    // Starting another login drops the previous authority before any request;
+    // cancelling the new challenge cannot resurrect the old connection owner.
+    retainedStore.value = FlowAccountRecord(connectionOwnerId = owner)
+    val replaceOwner = FlowAccountSessionManager(retainedStore) { now }
+    replaceOwner.execute("beginLogin", FlowAccountRemote { method, path, bearer, body ->
+        check(retainedStore.value.connectionOwnerId == null)
+        remote.request(method, path, bearer, body)
+    }, commit)
+    replaceOwner.execute("cancelLogin", noRemote, commit, code)
+    check(retainedStore.value == FlowAccountRecord())
+
+    // A server denial clears remembered ownership too; a never-verified token
+    // must not acquire an owner merely because it reached its local deadline.
+    for (denied in listOf(401, 403)) {
+        val deniedStore = AccountMemoryStore().apply { value = cached }
+        failure(if (denied == 401) "FLOW_SESSION_EXPIRED" else "FLOW_ACCOUNT_BLOCKED") {
+            FlowAccountSessionManager(deniedStore) { now }.execute("refresh",
+                FlowAccountRemote { _, _, _, _ -> FlowAccountResponse(denied) }, commit)
+        }
+        check(deniedStore.value == FlowAccountRecord())
+    }
+    val unverifiedStore = AccountMemoryStore().apply { value = FlowAccountRecord(session =
+        FlowAccountSession(token, now - 1)) }
+    failure("FLOW_SESSION_EXPIRED") {
+        FlowAccountSessionManager(unverifiedStore) { now }.execute("status", noRemote, commit)
+    }
+    check(unverifiedStore.value == FlowAccountRecord())
+
+    for (version in listOf(1, 2)) {
+        val old = FlowAccountPolicy.record(cached) - "connection_owner_id" + ("version" to version)
+        val compatible = if (version == 1) old + ("session" to
+            (FlowAccountPolicy.map(old["session"]) - "login_user_code")) else old
+        check(FlowAccountPolicy.restore(compatible).connectionOwnerId == owner)
+    }
+    for (bad in listOf(
+        FlowAccountPolicy.record(cached) + ("connection_owner_id" to "not-an-id"),
+        FlowAccountPolicy.record(cached) + ("connection_owner_id" to "10000000-0000-4000-8000-000000000002"),
+        FlowAccountPolicy.record(FlowAccountRecord(pending = FlowAccountPolicy.device(device, now))) +
+            ("connection_owner_id" to owner),
+    )) failure("FLOW_PROTOCOL_UNSUPPORTED") { FlowAccountPolicy.restore(bad) }
     println("Flow account bounded schema, native secret boundary, durable login, expiry, logout and stale-response checks passed")
 }

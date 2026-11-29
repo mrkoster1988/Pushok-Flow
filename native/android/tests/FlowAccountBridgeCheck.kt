@@ -7,6 +7,7 @@ import io.flutter.plugin.common.MethodChannel
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.FutureTask
 
 private const val OLD_CODE = "2345ABCDEFGH"
 private const val NEW_CODE = "6789ABCDEFGH"
@@ -344,5 +345,117 @@ fun main() {
         check(FlowAccountStore.recoveryCalls == 0)
     }
 
-    println("Flow account actual bridge: qualified cancel, stale handoff, recovery refusal during begin/poll/refresh, local reset and foreground checks passed")
+    // An encrypted remembered owner can be restored before the UI status read,
+    // but cannot mint a ticket/API lease or survive an explicit local clear.
+    val owner = "10000000-0000-4000-8000-000000000001"
+    val remembered = FlowAccountRecord(connectionOwnerId = owner)
+    fun rejected(action: () -> Unit) {
+        val error = runCatching(action).exceptionOrNull()
+        check(error is FlowShopFailure && error.code == "SHOP_ACCOUNT_CHANGED")
+    }
+    for (method in listOf("logout", "beginLogin")) AccountBridgeFixture(remembered).use { test ->
+        val lease = test.coordinator.connectionLease()!! // Cold start, before status().
+        check(lease.accountId == owner && test.coordinator.shopLease() == null)
+        check(!lease.toString().contains(owner))
+        test.coordinator.requireConnectionLease(lease)
+        test.pauseSerial().use {
+            test.invoke(method)
+            // Invalidate synchronously, before a blocked caller can publish a
+            // late feed or start a TUN while the disk clear is still queued.
+            rejected { test.coordinator.requireConnectionLease(lease) }
+            check(test.coordinator.connectionLease() == null)
+            check(FlowAccountStore.value == remembered)
+        }
+        test.idle(); test.reply()
+        check(FlowAccountStore.value.connectionOwnerId == null)
+        check(test.coordinator.connectionLease() == null)
+        rejected { test.coordinator.requireConnectionLease(lease) }
+    }
+    AccountBridgeFixture(remembered).use { test ->
+        FlowAccountStore.rejectLoad = true
+        val failure = runCatching { test.coordinator.connectionLease() }.exceptionOrNull()
+        check(failure is FlowShopFailure && failure.code == "SHOP_STORAGE_ERROR")
+        check(test.coordinator.connectionLease() == null)
+        check(test.coordinator.metadata()["connectionRemembered"] == false)
+        val recovery = test.invoke("recoverLocalAccount")
+        test.idle(); test.reply()
+        check(recovery.metadata()["state"] == "signed_out")
+        check(FlowAccountStore.value == FlowAccountRecord())
+        check(test.coordinator.connectionLease() == null)
+    }
+    val verified = FlowAccountRecord(session = current.session!!.copy(
+        profile = FlowAccountProfile(owner, "Verified owner", "user", true,
+            mapOf("RUB" to 0L, "BONUS" to 0L, "XTR" to 0L)),
+        refreshedAt = System.currentTimeMillis()))
+    AccountBridgeFixture(verified.copy(session = verified.session!!.copy(expiresAt = 1L))).use { test ->
+        val lease = test.coordinator.connectionLease()!!
+        check(test.coordinator.shopLease() == null) // An expired token never reaches ticket exchange.
+        val status = test.invoke("status")
+        test.idle(); test.reply()
+        check(status.metadata()["state"] == "signed_out")
+        check(status.metadata()["connectionRemembered"] == true)
+        check(FlowAccountStore.value == remembered)
+        test.coordinator.requireConnectionLease(lease) // Natural expiry preserves this owner.
+        check(test.coordinator.shopLease() == null)
+    }
+    AccountBridgeFixture(verified).use { test ->
+        test.coordinator.connectionLease()
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        FlowAccountClient.remote = FlowAccountRemote { _, path, _, _ ->
+            if (path == "/logout") return@FlowAccountRemote FlowAccountResponse(204)
+            check(path == "/me")
+            entered.countDown()
+            check(release.await(2, TimeUnit.SECONDS))
+            FlowAccountResponse(200, mapOf("id" to "10000000-0000-4000-8000-000000000002",
+                "display_name" to "Late other account", "role" to "user", "phone_verified" to true,
+                "wallet" to mapOf("RUB" to 0L, "BONUS" to 0L, "XTR" to 0L)))
+        }
+        test.invoke("refresh")
+        try {
+            check(entered.await(2, TimeUnit.SECONDS))
+            test.invoke("logout")
+        } finally { release.countDown() }
+        test.idle(); test.reply(); test.reply()
+        check(FlowAccountStore.value == FlowAccountRecord())
+        check(test.coordinator.connectionLease() == null && test.coordinator.shopLease() == null)
+    }
+    // The account lock covers the entire local write. A logout cannot slip
+    // between successful validation and the encrypted catalog commit.
+    for (live in listOf(false, true)) AccountBridgeFixture(verified).use { test ->
+        val connectionLease = test.coordinator.connectionLease()!!
+        val shopLease = test.coordinator.shopLease()!!
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val logoutStarted = CountDownLatch(1)
+        var writes = 0
+        fun write() { entered.countDown(); check(release.await(3, TimeUnit.SECONDS)); writes++ }
+        val writer = FutureTask {
+            if (live) test.coordinator.withShopLease(shopLease, ::write)
+            else test.coordinator.withConnectionLease(connectionLease, ::write)
+        }
+        val writerThread = Thread(writer, "leased-local-commit")
+        val logout = FutureTask {
+            logoutStarted.countDown()
+            test.coordinator.perform(Any(), "logout") {}
+        }
+        val logoutThread = Thread(logout, "concurrent-local-logout")
+        try {
+            writerThread.start()
+            check(entered.await(2, TimeUnit.SECONDS))
+            logoutThread.start()
+            check(logoutStarted.await(2, TimeUnit.SECONDS))
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+            while (logoutThread.state != Thread.State.BLOCKED && !logout.isDone && System.nanoTime() < deadline) Thread.yield()
+            check(logoutThread.state == Thread.State.BLOCKED && !logout.isDone)
+        } finally { release.countDown() }
+        writer.get(2, TimeUnit.SECONDS)
+        logout.get(2, TimeUnit.SECONDS)
+        test.idle(); test.reply()
+        check(FlowAccountStore.value == FlowAccountRecord() && writes == 1)
+        rejected { test.coordinator.withConnectionLease(connectionLease) { writes++ } }
+        rejected { test.coordinator.withShopLease(shopLease) { writes++ } }
+        check(writes == 1)
+    }
+    println("Flow account actual bridge: qualified cancel, remembered-owner cold start/expiry/logout, stale foreign-profile rejection, recovery and foreground checks passed")
 }

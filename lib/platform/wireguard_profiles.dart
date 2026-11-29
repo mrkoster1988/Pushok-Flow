@@ -2,12 +2,13 @@
 /// never belong in this model.
 class WireGuardProfileSummary {
   const WireGuardProfileSummary({required this.id, required this.name,
-    this.subscriptionId, this.subscriptionName});
+    this.subscriptionId, this.subscriptionName, this.accessDenied = false});
 
   final String id;
   final String name;
   final String? subscriptionId;
   final String? subscriptionName;
+  final bool accessDenied;
   bool get isManaged => subscriptionId != null;
 }
 
@@ -59,13 +60,15 @@ class WireGuardProfiles {
     for (final entry in entries) {
       if (entry is! Map ||
           entry.keys.any((key) => !const {
-            'id', 'name', 'subscriptionId', 'subscriptionName',
+            'id', 'name', 'subscriptionId', 'subscriptionName', 'accessDenied',
           }.contains(key)) ||
           !entry.containsKey('id') || !entry.containsKey('name')) throw invalid;
       final id = entry['id'];
       final name = entry['name'];
       final subscriptionId = entry['subscriptionId'];
       final subscriptionName = entry['subscriptionName'];
+      final accessDenied = entry.containsKey('accessDenied') ? entry['accessDenied'] : false;
+      if (accessDenied is! bool || (accessDenied && subscriptionId == null)) throw invalid;
       if (id is! String || !_idPattern.hasMatch(id) || !ids.add(id) ||
           name is! String || !isValidName(name)) throw invalid;
       if ((subscriptionId == null) != (subscriptionName == null) ||
@@ -74,7 +77,7 @@ class WireGuardProfiles {
             !isValidName(subscriptionName)))) throw invalid;
       profiles.add(WireGuardProfileSummary(id: id, name: name,
         subscriptionId: subscriptionId as String?,
-        subscriptionName: subscriptionName as String?));
+        subscriptionName: subscriptionName as String?, accessDenied: accessDenied));
     }
     if (profiles.isEmpty ? active != null : active == null || !ids.contains(active)) {
       throw invalid;

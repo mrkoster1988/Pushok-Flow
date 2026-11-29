@@ -41,6 +41,33 @@ Future<void> _tap(WidgetTester tester, String key) async {
 }
 
 void main() {
+  testWidgets('Denied profiles stay visible but cannot be selected until native recovery', (tester) async {
+    var selected = 0;
+    WireGuardProfiles catalog(bool denied, {bool managedActive = false}) => WireGuardProfiles.fromPlatform({
+      'profiles': [
+        {'id': _firstId, 'name': 'Ручной сервер'},
+        {'id': _secondId, 'name': 'Сервер подписки', 'subscriptionId': _firstId,
+          'subscriptionName': 'Магазин', 'accessDenied': denied},
+      ],
+      'activeProfileId': managedActive ? _secondId : _firstId,
+    });
+    Future<void> show(bool denied, {bool managedActive = false}) => _pumpCard(tester, WireGuardProfilesCard(
+      catalog: catalog(denied, managedActive: managedActive), mutationsEnabled: true,
+      onEdit: (_) {}, onSelect: (_) => selected++,
+    ));
+    await show(true);
+    expect(find.byKey(const ValueKey('denied_wireguard_profile_$_secondId')), findsOneWidget);
+    expect(tester.widget<OutlinedButton>(find.byKey(const ValueKey('select_wireguard_profile_$_secondId'))).onPressed, isNull);
+    expect(tester.widget<OutlinedButton>(find.byKey(const ValueKey('edit_wireguard_profile_$_firstId'))).onPressed, isNotNull);
+    await show(true, managedActive: true);
+    expect(find.byKey(const ValueKey('active_wireguard_profile_$_secondId')), findsNothing);
+    await show(false);
+    expect(find.byKey(const ValueKey('denied_wireguard_profile_$_secondId')), findsNothing);
+    await _tap(tester, 'select_wireguard_profile_$_secondId');
+    expect(selected, 1);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('Managed servers can be selected but cannot be edited or removed separately',
       (tester) async {
     var selected = false;

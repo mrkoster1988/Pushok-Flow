@@ -84,7 +84,7 @@ internal class FlowShopBindingStore(context: Context) {
         }
     }
 
-    /** Only Shop-bound profiles require the matching live MTProxy account.
+    /** Only Shop-bound profiles require their previously verified account owner.
      * Manual profiles and all unrelated subscriptions are not affected.
      */
     fun requireConnectionAllowed(config: String, profileId: String?,
@@ -93,7 +93,7 @@ internal class FlowShopBindingStore(context: Context) {
         val linked = store.subscriptionRecords().firstOrNull {
             fingerprint(it.url) == bound.urlHash
         } ?: return
-        val current = account.shopLease()
+        val current = account.connectionLease()
         val metadata = store.metadata()["profiles"] as? List<*>
             ?: throw FlowShopFailure("SHOP_STORAGE_ERROR")
         for (raw in metadata) {

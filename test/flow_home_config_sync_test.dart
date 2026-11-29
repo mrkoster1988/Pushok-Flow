@@ -105,6 +105,40 @@ void main() {
     await pumpReplies(tester);
   }
 
+  testWidgets('Confirmed feed denial replaces ready status and validated recovery alone enables connect', (tester) async {
+    final key = GlobalKey<PushokAccountCardState>();
+    var ready = 0;
+    shopState = 'active';
+    messenger.setMockMethodCallHandler(_subscriptionChannel, (call) async {
+      if (call.method == 'status') return _shopState(shopState);
+      if (call.method == 'syncShop') {
+        syncCalls++;
+        if (syncCalls == 1) throw PlatformException(code: 'SUBSCRIPTION_AUTH_REQUIRED');
+        return _shopState('active');
+      }
+      throw MissingPluginException(call.method);
+    });
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: SingleChildScrollView(
+      child: PushokAccountCard(key: key, isAndroid: true, compactHome: true,
+        onReadyToConnect: () => ready++),
+    ))));
+    await pumpReplies(tester);
+    expect(find.text('Ваше личное подключение готово'), findsOneWidget);
+    key.currentState!.requestConnection();
+    await pumpReplies(tester);
+    expect(syncCalls, 1);
+    expect(ready, 0);
+    expect(find.text('Ваше личное подключение готово'), findsNothing);
+    expect(find.text('Доступ отозван в Shop.'), findsOneWidget);
+    key.currentState!.requestConnection();
+    await pumpReplies(tester);
+    expect(syncCalls, 2);
+    expect(ready, 1);
+    expect(find.text('Ваше личное подключение готово'), findsOneWidget);
+    expect(find.text('Доступ отозван в Shop.'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('Get config syncs immediately without opting into background sync',
       (tester) async {
     var successfulCallbacks = 0;

@@ -30,6 +30,25 @@ void main() {
     expect(catalog.activeProfile?.id, _secondId);
   });
 
+  test('Durable access denial is typed, managed-only and cleared by validated metadata', () {
+    Map<String, Object?> catalog({Object? denied, bool include = true, bool managed = true}) => {
+      'profiles': [{
+        'id': _firstId, 'name': 'Сервер',
+        if (managed) 'subscriptionId': _secondId,
+        if (managed) 'subscriptionName': 'Магазин',
+        if (include) 'accessDenied': denied,
+      }],
+      'activeProfileId': _firstId,
+    };
+    expect(WireGuardProfiles.fromPlatform(catalog(include: false)).activeProfile!.accessDenied, isFalse);
+    expect(WireGuardProfiles.fromPlatform(catalog(denied: true)).activeProfile!.accessDenied, isTrue);
+    expect(WireGuardProfiles.fromPlatform(catalog(denied: false)).activeProfile!.accessDenied, isFalse);
+    for (final value in [null, 1, 'true']) {
+      expect(() => WireGuardProfiles.fromPlatform(catalog(denied: value)), throwsFormatException);
+    }
+    expect(() => WireGuardProfiles.fromPlatform(catalog(denied: true, managed: false)), throwsFormatException);
+  });
+
   test('An empty catalog has no selected profile', () {
     final parsed = WireGuardProfiles.fromPlatform({
       'profiles': <Object?>[], 'activeProfileId': null,

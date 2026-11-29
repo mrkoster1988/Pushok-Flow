@@ -48,7 +48,10 @@ internal class FlowAccountSessionManager(private val store: FlowAccountPersisten
             throw FlowAccountFailure("FLOW_LOGIN_EXPIRED")
         }
         if (record.session?.let { it.expiresAt <= now() } == true) {
-            save(FlowAccountRecord(), commit)
+            // Expiration ends profile/wallet access. A previously verified
+            // owner may still use an independently revocable, unexpired feed.
+            // Explicit logout/new login and a server 401/403 clear this too.
+            save(FlowAccountRecord(connectionOwnerId = record.connectionOwnerId), commit)
             throw FlowAccountFailure("FLOW_SESSION_EXPIRED")
         }
     }

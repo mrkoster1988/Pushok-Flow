@@ -25,13 +25,20 @@ internal data class FlowAccountSession(val accessToken: String, val expiresAt: L
 }
 
 internal data class FlowAccountRecord(val pending: FlowAccountPending? = null,
-    val session: FlowAccountSession? = null) {
-    init { require(pending == null || session == null) }
+    val session: FlowAccountSession? = null,
+    // A verified identity for already-issued Shop feeds, never an API credential.
+    val connectionOwnerId: String? = session?.profile?.id) {
+    init {
+        require(pending == null || session == null)
+        require(pending == null || connectionOwnerId == null)
+        require(session == null || connectionOwnerId == session.profile?.id)
+    }
     fun metadata(now: Long, busy: Boolean = false, error: String? = null): Map<String, Any?> = mapOf(
         "state" to when { session != null -> "connected"; pending != null -> "pending"; else -> "signed_out" },
         "busy" to busy, "errorCode" to error, "pending" to pending?.metadata(),
         "profile" to session?.profile?.metadata(), "refreshedAt" to session?.refreshedAt,
         "sessionExpiresAt" to session?.expiresAt,
+        "connectionRemembered" to (connectionOwnerId != null),
         "stale" to (session != null && (session.profile == null || error != null ||
             now - (session.refreshedAt ?: 0) >= 5 * 60_000L)))
     override fun toString() = "FlowAccountRecord(redacted)"
@@ -111,7 +118,8 @@ internal object FlowAccountPolicy {
     fun telegram(code: String) = "tg://resolve?domain=mtproxy_pushok_bot&start=flow_${requireUserCode(code)}"
     fun browser(code: String) = "$ORIGIN/?flow=${requireUserCode(code)}"
 
-    fun record(value: FlowAccountRecord): Map<String, Any?> = mapOf("version" to 2,
+    fun record(value: FlowAccountRecord): Map<String, Any?> = mapOf("version" to 3,
+        "connection_owner_id" to value.connectionOwnerId,
         "pending" to value.pending?.let { mapOf("device_code" to it.deviceCode, "user_code" to it.userCode,
             "expires_at" to it.expiresAt, "next_poll_at" to it.nextPollAt, "interval" to it.interval) },
         "session" to value.session?.let { mapOf("access_token" to it.accessToken, "expires_at" to it.expiresAt,
@@ -119,9 +127,10 @@ internal object FlowAccountPolicy {
             "login_user_code" to it.loginUserCode) })
 
     fun restore(value: Map<String, Any?>): FlowAccountRecord {
-        keys(value, setOf("version", "pending", "session"))
         val version = number(value["version"])
-        if (version !in 1L..2L || (value["pending"] != null && value["session"] != null)) invalid()
+        keys(value, setOf("version", "pending", "session") +
+            if (version == 3L) setOf("connection_owner_id") else emptySet())
+        if (version !in 1L..3L || (value["pending"] != null && value["session"] != null)) invalid()
         val pending = value["pending"]?.let { raw ->
             val item = map(raw)
             keys(item, setOf("device_code", "user_code", "expires_at", "next_poll_at", "interval"))
@@ -132,13 +141,20 @@ internal object FlowAccountPolicy {
         val session = value["session"]?.let { raw ->
             val item = map(raw)
             keys(item, setOf("access_token", "expires_at", "profile", "refreshed_at") +
-                if (version == 2L) setOf("login_user_code") else emptySet())
+                if (version >= 2L) setOf("login_user_code") else emptySet())
             if ((item["profile"] == null) != (item["refreshed_at"] == null)) invalid()
             FlowAccountSession(requireAccessToken(text(item["access_token"], 68)), timestamp(item["expires_at"]),
                 item["profile"]?.let { profile(map(it)) }, item["refreshed_at"]?.let(::timestamp),
-                if (version == 2L) item["login_user_code"]?.let { requireUserCode(text(it, 12)) } else null)
+                if (version >= 2L) item["login_user_code"]?.let { requireUserCode(text(it, 12)) } else null)
         }
-        return FlowAccountRecord(pending, session)
+        // Old encrypted records may migrate only a profile already validated by
+        // /me. A binding UUID or an unprofiled issued token is not identity proof.
+        val owner = if (version == 3L) value["connection_owner_id"]?.let {
+            text(it, 36).takeIf(uuid::matches) ?: invalid()
+        } else session?.profile?.id
+        if ((pending != null && owner != null) ||
+            (session != null && owner != session.profile?.id)) invalid()
+        return FlowAccountRecord(pending, session, owner)
     }
     private fun invalid(): Nothing = throw FlowAccountFailure("FLOW_PROTOCOL_UNSUPPORTED")
 }

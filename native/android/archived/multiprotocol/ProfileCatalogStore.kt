@@ -15,7 +15,8 @@ class StoredSubscription(val id: String, val name: String, val url: String,
     val updatedAt: Long, val expiresAt: Long? = null,
     val usedBytes: Long? = null, val totalBytes: Long? = null,
     val skippedProfileCount: Int = 0, val format: String = "vless",
-    val state: String = "active", val revision: Long? = null) {
+    val state: String = "active", val revision: Long? = null,
+    val accessDenied: Boolean = false) {
     override fun toString() = "StoredSubscription(<redacted>)"
 }
 
@@ -123,7 +124,7 @@ class ProfileCatalogStore(
                 }
                 when (sub.format) {
                     SubscriptionFeed.LEGACY_FORMAT -> {
-                        if (sub.state != "active" || sub.revision != null || owned.isEmpty()) {
+                        if (sub.state != "active" || sub.revision != null || sub.accessDenied || owned.isEmpty()) {
                             throw ProfileCatalogFailure("PROFILE_LOAD_FAILED")
                         }
                     }
@@ -195,7 +196,9 @@ class ProfileCatalogStore(
             val value = linkedMapOf<String, Any?>("id" to it.id, "name" to it.name)
             if (it.subscriptionId != null) {
                 value["subscriptionId"] = it.subscriptionId
-                value["subscriptionName"] = catalog.subscriptions.first { sub -> sub.id == it.subscriptionId }.name
+                val subscription = catalog.subscriptions.first { sub -> sub.id == it.subscriptionId }
+                value["subscriptionName"] = subscription.name
+                if (subscription.accessDenied) value["accessDenied"] = true
             }
             value
         },
@@ -251,7 +254,7 @@ class ProfileCatalogStore(
     private fun requireAvailable(catalog: ProfileCatalog, profile: StoredWireGuardProfile) {
         val owner = catalog.subscriptions.firstOrNull { it.id == profile.subscriptionId } ?: return
         if (!SubscriptionFeed.isManaged(owner.format)) return
-        if (owner.state == "revoked") throw ProfileCatalogFailure("SUBSCRIPTION_REVOKED")
+        if (owner.accessDenied || owner.state == "revoked") throw ProfileCatalogFailure("SUBSCRIPTION_REVOKED")
         if (owner.state == "expired" || nowMillis() >= owner.expiresAt!!) {
             throw ProfileCatalogFailure("SUBSCRIPTION_EXPIRED")
         }
@@ -305,11 +308,11 @@ class ProfileCatalogStore(
         val catalog = readCatalog()
         mapOf("subscriptions" to catalog.subscriptions.map { sub ->
             mapOf("id" to sub.id, "name" to sub.name, "host" to SubscriptionPolicy.host(sub.url),
-                "profileCount" to catalog.profiles.count { it.subscriptionId == sub.id },
+                "profileCount" to if (sub.accessDenied) 0 else catalog.profiles.count { it.subscriptionId == sub.id },
                 "updatedAt" to sub.updatedAt, "expiresAt" to sub.expiresAt,
                 "usedBytes" to sub.usedBytes, "totalBytes" to sub.totalBytes,
                 "skippedProfileCount" to sub.skippedProfileCount,
-                "format" to sub.format, "state" to sub.state)
+                "format" to sub.format, "state" to if (sub.accessDenied) "revoked" else sub.state)
         })
     }
 
@@ -341,6 +344,20 @@ class ProfileCatalogStore(
                 catalog.subscriptions + sub))
             id
         }
+
+    /** A confirmed HTTP denial survives process death without changing the provider revision ledger. */
+    fun denySubscription(id: String, expectedUrl: String) = synchronized(state.lock) {
+        val catalog = readCatalog()
+        val sub = catalog.subscriptions.firstOrNull { it.id == id }
+            ?: throw SubscriptionFailure("SUBSCRIPTION_NOT_FOUND")
+        if (sub.url != expectedUrl) throw SubscriptionFailure("SUBSCRIPTION_CHANGED")
+        if (!SubscriptionFeed.isManaged(sub.format) || sub.accessDenied) return@synchronized
+        val denied = StoredSubscription(sub.id, sub.name, sub.url, sub.updatedAt,
+            sub.expiresAt, sub.usedBytes, sub.totalBytes, sub.skippedProfileCount,
+            sub.format, sub.state, sub.revision, accessDenied = true)
+        persist(ProfileCatalog(catalog.profiles, catalog.activeProfileId,
+            catalog.subscriptions.map { if (it.id == id) denied else it }))
+    }
 
     /** Commit a fully parsed response once; failures never replace the last working server list. */
     fun refreshSubscription(id: String, expectedUrl: String, feed: SubscriptionFeed.Parsed, now: Long) =

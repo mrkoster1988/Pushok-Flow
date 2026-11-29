@@ -431,6 +431,13 @@ class PushokAccountCardState extends State<PushokAccountCard> with WidgetsBindin
       if (mounted && _foreground && epoch == _shopEpoch) {
         setState(() {
           _shopError = subscriptionErrorMessage(error);
+          if (error is PlatformException) {
+            if ({'SUBSCRIPTION_AUTH_REQUIRED', 'SUBSCRIPTION_REVOKED'}.contains(error.code)) {
+              _shopSyncState = 'revoked';
+            } else if (error.code == 'SUBSCRIPTION_EXPIRED') {
+              _shopSyncState = 'expired';
+            }
+          }
           if (error is PlatformException && error.code == 'SHOP_RATE_LIMITED') {
             _startShopRateLimitCooldown();
           } else {
@@ -699,11 +706,13 @@ class PushokAccountCardState extends State<PushokAccountCard> with WidgetsBindin
     final errorCode = _expired
         ? status?.pending != null ? 'FLOW_LOGIN_EXPIRED' : 'FLOW_SESSION_EXPIRED'
         : status?.errorCode;
-    final error = _error ?? (errorCode == null ? null : flowAccountErrorMessage(errorCode));
+    final remembered = status?.connectionRemembered ?? false;
+    final error = _error ?? (errorCode == null ||
+        (remembered && errorCode == 'FLOW_SESSION_EXPIRED') ? null : flowAccountErrorMessage(errorCode));
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       // The power button starts login and provisioning. No separate large
       // authorization panel or second required "Get config" tap.
-      if (!connected && status != null && !status.recoveryAvailable &&
+      if (!connected && !remembered && status != null && !status.recoveryAvailable &&
           !(_guest && _shopSyncState == 'active'))
         TextButton.icon(
           key: const Key('home_guest_without_telegram'),
@@ -811,7 +820,9 @@ class PushokAccountCardState extends State<PushokAccountCard> with WidgetsBindin
     final errorCode = expired
       ? status?.pending != null ? 'FLOW_LOGIN_EXPIRED' : 'FLOW_SESSION_EXPIRED'
       : status?.errorCode;
-    final error = _error ?? (errorCode == null ? null : flowAccountErrorMessage(errorCode));
+    final remembered = status?.connectionRemembered ?? false;
+    final error = _error ?? (errorCode == null ||
+        (remembered && errorCode == 'FLOW_SESSION_EXPIRED') ? null : flowAccountErrorMessage(errorCode));
     return PushokPanel(child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       Row(children: [
         const Expanded(child: Text('Аккаунт Pushok',
@@ -893,6 +904,18 @@ class PushokAccountCardState extends State<PushokAccountCard> with WidgetsBindin
           onPressed: canClear ? () => unawaited(_clearAccount(
             _LocalAccountClear.cancelLogin, userCode: pending.userCode)) : null,
           child: const Text('Отменить вход')),
+      ] else if (remembered) ...[
+        const Text('Сохранённые подключения доступны до окончания подписки без повторного входа. '
+          'Для обновления профиля и баланса войдите через Telegram.',
+          key: Key('flow_account_connection_remembered'),
+          style: TextStyle(color: PushokPalette.muted)),
+        const SizedBox(height: 12),
+        FilledButton.icon(key: const Key('begin_flow_login'),
+          onPressed: enabled ? () => unawaited(_run(_account.beginLogin)) : null,
+          icon: const Icon(Icons.login), label: const Text('Обновить профиль через Telegram')),
+        TextButton.icon(key: const Key('logout_flow_account'),
+          onPressed: canClear ? () => unawaited(_clearAccount(_LocalAccountClear.logout)) : null,
+          icon: const Icon(Icons.logout), label: const Text('Выйти')),
       ] else ...[
         const Text('Войдите в свой кабинет MTProxy. Если кабинет уже открыт в браузере, достаточно подтвердить вход.',
           style: TextStyle(color: PushokPalette.muted)),

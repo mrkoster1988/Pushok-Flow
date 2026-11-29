@@ -56,7 +56,13 @@ class WireGuardProfilesCard extends StatelessWidget {
               key: ValueKey('managed_wireguard_profile_${profile.id}'),
               style: const TextStyle(color: PushokPalette.muted)),
           ],
-          if (selected) ...[
+          if (profile.accessDenied) ...[
+            const SizedBox(height: 8),
+            Text('Доступ отозван. Обновите подписку для проверки.',
+              key: ValueKey('denied_wireguard_profile_${profile.id}'),
+              style: const TextStyle(color: PushokPalette.orange)),
+          ],
+          if (selected && !profile.accessDenied) ...[
             const SizedBox(height: 10),
             Align(alignment: Alignment.centerLeft,
               child: PushokStatusChip(
@@ -70,7 +76,7 @@ class WireGuardProfilesCard extends StatelessWidget {
           Wrap(spacing: 8, runSpacing: 8, children: [
             if (!selected) OutlinedButton.icon(
               key: ValueKey('select_wireguard_profile_${profile.id}'),
-              onPressed: _canChange && onSelect != null
+              onPressed: _canChange && !profile.accessDenied && onSelect != null
                   ? () => onSelect!(profile) : null,
               icon: const Icon(Icons.check_circle_outline),
               label: const Text('Выбрать'),

@@ -84,7 +84,13 @@ void main() {
   });
 
   test('Bundled history contains recent Android versions with exact lookup', () {
-    expect(bundledAppReleaseHistory.map((notes) => notes.versionCode), [81, 80, 79, 78, 77, 76, 75, 74, 73, 72, 71, 70, 69, 68, 67, 66, 65, 64, 63, 62, 61, 60]);
+    expect(bundledAppReleaseHistory.map((notes) => '${notes.versionName}+${notes.versionCode}'), [
+      '2.0.17+82', '2.0.16+81', '2.0.15+80', '2.0.14+79', '2.0.13+78',
+      '2.0.12+77', '2.0.11+76', '2.0.10+75', '2.0.9+74', '2.0.8+73',
+      '2.0.7+72', '2.0.6+71', '2.0.5+70', '2.0.4+69', '2.0.3+68',
+      '2.0.2+67', '2.0.1+66', '2.0.0+65', '0.64.0+64', '0.63.0+63',
+      '0.62.0+62', '0.61.0+61', '0.60.0+60',
+    ]);
     for (final notes in bundledAppReleaseHistory) {
       expect(bundledAppRelease(notes.versionName, notes.versionCode), same(notes));
       expect(bundledAppRelease(notes.versionName, notes.versionCode + 1), isNull);

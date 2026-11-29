@@ -62,6 +62,35 @@ internal class FlowAccountCoordinator private constructor(context: Context) {
         }
     }
 
+    /** No bearer token: authority only for an already-bound Shop subscription. */
+    internal fun connectionLease(): FlowShopConnectionLease? = synchronized(lock) {
+        if (manager.recoveryAvailable || busy) return@synchronized null
+        // The power button/widget may arrive before the Flutter account read
+        // on cold start. Restore the encrypted authority under the same lock.
+        try { manager.load { change -> change() } }
+        catch (_: Exception) { throw FlowShopFailure("SHOP_STORAGE_ERROR") }
+        val owner = manager.record.connectionOwnerId ?: return@synchronized null
+        FlowShopConnectionLease(owner, epoch)
+    }
+
+    internal fun requireConnectionLease(lease: FlowShopConnectionLease) = synchronized(lock) {
+        if (manager.recoveryAvailable || busy || lease.epoch != epoch ||
+            manager.record.connectionOwnerId != lease.accountId) {
+            throw FlowShopFailure("SHOP_ACCOUNT_CHANGED")
+        }
+    }
+
+    /** Short local commits only: logout/account replacement cannot race the authority check. */
+    internal fun <T> withConnectionLease(lease: FlowShopConnectionLease, action: () -> T): T = synchronized(lock) {
+        requireConnectionLease(lease)
+        action()
+    }
+
+    internal fun <T> withShopLease(lease: FlowShopSessionLease, action: () -> T): T = synchronized(lock) {
+        requireShopLease(lease)
+        action()
+    }
+
     fun status(callback: (Map<String, Any?>) -> Unit) {
         io.execute {
             val selectedEpoch = synchronized(lock) { epoch }
@@ -140,6 +169,11 @@ internal class FlowShopSessionLease(
     val accountId: String, val token: String, val epoch: Long, val expiresAt: Long,
 ) {
     override fun toString() = "FlowShopSessionLease(redacted)"
+}
+
+/** This UUID/epoch cannot authorize ticket issuance, profile or wallet requests. */
+internal class FlowShopConnectionLease(val accountId: String, val epoch: Long) {
+    override fun toString() = "FlowShopConnectionLease(redacted)"
 }
 
 /** The channel exposes only validated metadata and fixed public-code handoffs. */

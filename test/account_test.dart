@@ -166,6 +166,10 @@ void main() {
       {..._state(), 'state': 'approved'}, {..._state(), 'busy': 1},
       {..._state(), 'stale': 'false'}, {..._state(), 'errorCode': 'token=PRIVATE_TOKEN'},
       {..._state(), 'recoveryAvailable': 1}, {..._state(), 'recoveryAvailable': null},
+      {..._state(), 'connectionRemembered': 1}, {..._state(), 'connectionRemembered': null},
+      {...pending, 'connectionRemembered': true},
+      {..._state(recoveryAvailable: true), 'connectionRemembered': true},
+      {...connected, 'profile': null, 'refreshedAt': null, 'connectionRemembered': true},
       {...connected, 'recoveryAvailable': true}, {...pending, 'recoveryAvailable': true},
       {..._state(), 'errorCode': 'X' * 65}, {..._state(), 'profile': _profile()},
       {..._state(), 'sessionExpiresAt': 1000}, {...pending, 'pending': null},
@@ -185,6 +189,47 @@ void main() {
     for (final value in cases) {
       expect(() => FlowAccountStatus.fromPlatform(value), throwsFormatException);
     }
+  });
+
+  test('Remembered connection is a boolean without profile or API credentials', () {
+    final status = FlowAccountStatus.fromPlatform({
+      ..._state(error: 'FLOW_SESSION_EXPIRED'), 'connectionRemembered': true,
+    });
+    expect(status.state, FlowAccountState.signedOut);
+    expect(status.connectionRemembered, isTrue);
+    expect(status.profile, isNull);
+    expect(status.sessionExpiresAt, isNull);
+    expect(FlowAccountStatus.fromPlatform(_state()).connectionRemembered, isFalse);
+  });
+
+  testWidgets('A remembered connection keeps logout available after API expiry', (tester) async {
+    bridge.state = {..._state(error: 'FLOW_SESSION_EXPIRED'), 'connectionRemembered': true};
+    await _withCard(tester, () async {
+      expect(find.byKey(const Key('flow_account_connection_remembered')), findsOneWidget);
+      expect(find.byKey(const Key('account_wallet_rub')), findsNothing);
+      expect(find.byKey(const Key('flow_account_error')), findsNothing);
+      expect(find.byKey(const Key('logout_flow_account')), findsOneWidget);
+      expect(bridge.count('refresh'), 0);
+      expect(bridge.count('beginLogin'), 0);
+      await tester.tap(find.byKey(const Key('logout_flow_account')));
+      await tester.pumpAndSettle();
+      expect(bridge.count('logout'), 1);
+      expect(find.byKey(const Key('flow_account_connection_remembered')), findsNothing);
+      expect(find.byKey(const Key('logout_flow_account')), findsNothing);
+      expect(find.text('Войти через MTProxy'), findsOneWidget);
+    });
+  });
+
+  testWidgets('Home does not offer a new guest trial or force login for a remembered connection', (tester) async {
+    bridge.state = {..._state(error: 'FLOW_SESSION_EXPIRED'), 'connectionRemembered': true};
+    await tester.pumpWidget(const MaterialApp(home: Scaffold(body:
+      PushokAccountCard(isAndroid: true, compactHome: true))));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('home_guest_without_telegram')), findsNothing);
+    expect(find.byKey(const Key('home_auth_error')), findsNothing);
+    expect(bridge.count('beginLogin'), 0);
+    expect(bridge.count('refresh'), 0);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   test('Recovery metadata is explicit and remains compatible with older snapshots', () {

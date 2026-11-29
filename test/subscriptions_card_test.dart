@@ -69,6 +69,28 @@ Future<void> _tap(WidgetTester tester, String key) async {
 }
 
 void main() {
+  testWidgets('Persisted denial parses after restart and validated refresh restores visible access', (tester) async {
+    var status = _wireGuardStatus(state: 'revoked');
+    var refreshes = 0;
+    await _pump(tester, StatefulBuilder(builder: (context, setState) => SubscriptionsCard(
+      status: status, now: DateTime.fromMillisecondsSinceEpoch(1795377600000),
+      mutationsEnabled: true,
+      onRefresh: (_) {
+        refreshes++;
+        setState(() { status = _wireGuardStatus(); });
+      },
+    )));
+    expect(status.refreshErrors, isEmpty);
+    expect(find.text('example.invalid · Доступных серверов: 0'), findsOneWidget);
+    expect(find.textContaining('Доступ отозван сервисом.'), findsOneWidget);
+    expect(find.byKey(const Key('subscriptions_refresh_warning')), findsNothing);
+    await _tap(tester, 'refresh_subscription_$_id');
+    expect(refreshes, 1);
+    expect(find.textContaining('Доступ активен.'), findsOneWidget);
+    expect(find.text('example.invalid · Сохранено серверов: 2'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   for (final state in ['active', 'expired', 'revoked']) {
     testWidgets('WireGuard $state is visible metadata with refresh and delete, not a failed refresh',
         (tester) async {
@@ -85,7 +107,7 @@ void main() {
         _ => 'Доступ отозван сервисом.',
       }));
       expect(access.style!.color, state == 'active' ? PushokPalette.mint : PushokPalette.orange);
-      expect(find.text('example.invalid · Сохранено серверов: ${state == 'active' ? 2 : 0}'),
+      expect(find.text('example.invalid · ${state == 'active' ? 'Сохранено' : 'Доступных'} серверов: ${state == 'active' ? 2 : 0}'),
         findsOneWidget);
       final expiry = tester.widget<Text>(find.byKey(const ValueKey('subscription_expiry_$_id'))).data!;
       expect(expiry, startsWith('Срок доступа: до '));

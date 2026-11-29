@@ -10,9 +10,12 @@ import javax.net.ssl.HttpsURLConnection
 /** No external account token or personal subscription URL is exposed to Flutter. */
 internal class FlowShopBridgeClient(
     private val context: Context,
+    private val transport: BoundedNetworkPool = sharedTransport,
     private val open: (URL) -> HttpsURLConnection = { it.openConnection() as HttpsURLConnection },
 ) {
     private companion object {
+        private val sharedTransport = BoundedNetworkPool("pushok-shop", workers = 2)
+        private const val REQUEST_TIMEOUT_MS = 25_000L
         // Applies across Activity re-creations in this process. A manual tap and
         // an automatic refresh must not repeatedly hit the same rate limiter.
         @Volatile private var retryNotBeforeMs = 0L
@@ -45,6 +48,7 @@ internal class FlowShopBridgeClient(
 
     fun guest(isCurrent: () -> Unit): FlowShopBridgePolicy.Reply {
         val started = SystemClock.elapsedRealtime()
+        isCurrent()
         if (started < retryNotBeforeMs) throw FlowShopFailure("SHOP_RATE_LIMITED")
         val device = android.provider.Settings.Secure.getString(context.contentResolver,
             android.provider.Settings.Secure.ANDROID_ID)?.takeIf { it.isNotBlank() }
@@ -76,6 +80,31 @@ internal class FlowShopBridgeClient(
 
     private fun post(address: String, body: Map<String, Any?>, token: String?,
                      started: Long, isCurrent: () -> Unit): Map<String, Any?> {
+        isCurrent()
+        val request = transport.newCall<Map<String, Any?>>(
+            started + REQUEST_TIMEOUT_MS, SystemClock::elapsedRealtime)
+        try {
+            // DNS, stream acquisition and disconnect may ignore socket timeouts.
+            // Keep them off the sole subscription queue; only the caller may
+            // commit bindings/catalogues after this guarded response handoff.
+            return request.run(ensureActive = isCurrent) { active ->
+                exchangeHttp(active, address, body, token, started) {
+                    active.check()
+                    isCurrent()
+                }
+            }
+        } catch (failure: BoundedNetworkFailure) {
+            throw when (failure.kind) {
+                BoundedNetworkFailure.Kind.CANCELLED -> SubscriptionFailure("SUBSCRIPTION_INTERRUPTED")
+                BoundedNetworkFailure.Kind.TIMEOUT, BoundedNetworkFailure.Kind.BUSY ->
+                    FlowShopFailure("SHOP_NETWORK_ERROR")
+            }
+        }
+    }
+
+    private fun exchangeHttp(active: BoundedNetworkCall<Map<String, Any?>>, address: String,
+        body: Map<String, Any?>, token: String?, started: Long,
+        isCurrent: () -> Unit): Map<String, Any?> {
         var connection: HttpsURLConnection? = null
         val data = FlowAccountJson.encode(body)
         try {
@@ -87,6 +116,8 @@ internal class FlowShopBridgeClient(
                 url.ref != null || url.query != null) throw FlowShopFailure("SHOP_PROTOCOL_INVALID")
             connection = open(url)
             val remote = connection
+            active.setAbort { try { remote.disconnect() } catch (_: Exception) { } }
+            isCurrent()
             remote.instanceFollowRedirects = false
             remote.useCaches = false
             remote.connectTimeout = budget(started)
@@ -145,11 +176,13 @@ internal class FlowShopBridgeClient(
             } finally { received.fill(0) }
         } catch (failure: FlowShopFailure) { throw failure }
         catch (failure: SubscriptionFailure) { throw failure }
+        catch (failure: BoundedNetworkFailure) { throw failure }
         catch (failure: FlowAccountFailure) { throw FlowShopFailure("SHOP_LOGIN_REQUIRED") }
         catch (_: SocketTimeoutException) { throw FlowShopFailure("SHOP_NETWORK_ERROR") }
         catch (_: Exception) { isCurrent(); throw FlowShopFailure("SHOP_NETWORK_ERROR") }
         finally {
             data.fill(0)
+            active.setAbort(null)
             try { connection?.disconnect() } catch (_: Exception) { }
         }
     }
@@ -189,7 +222,7 @@ internal class FlowShopBridgeClient(
     }
 
     private fun budget(start: Long): Int {
-        val left = 25_000L - (SystemClock.elapsedRealtime() - start)
+        val left = REQUEST_TIMEOUT_MS - (SystemClock.elapsedRealtime() - start)
         if (left <= 0) throw FlowShopFailure("SHOP_NETWORK_ERROR")
         return left.coerceAtMost(10_000L).toInt()
     }

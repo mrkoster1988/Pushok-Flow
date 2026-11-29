@@ -110,7 +110,7 @@ class FlowAccountPending {
 class FlowAccountStatus {
   const FlowAccountStatus({required this.state, this.busy = false, this.errorCode,
     this.pending, this.profile, this.refreshedAt, this.sessionExpiresAt, this.stale = false,
-    this.recoveryAvailable = false});
+    this.recoveryAvailable = false, this.connectionRemembered = false});
   final FlowAccountState state;
   final bool busy;
   final String? errorCode;
@@ -120,10 +120,13 @@ class FlowAccountStatus {
   final int? sessionExpiresAt;
   final bool stale;
   final bool recoveryAvailable;
+  /// Existing Shop feeds retain their verified owner after read-only API expiry.
+  /// This flag cannot authorize profile/wallet access or issue a new feed.
+  final bool connectionRemembered;
 
   factory FlowAccountStatus.fromPlatform(Object? value) {
     final map = _accountMap(value, {'state', 'busy', 'errorCode', 'pending', 'profile',
-      'refreshedAt', 'sessionExpiresAt', 'stale', 'recoveryAvailable'});
+      'refreshedAt', 'sessionExpiresAt', 'stale', 'recoveryAvailable', 'connectionRemembered'});
     final state = switch (map['state']) {
       'signed_out' => FlowAccountState.signedOut,
       'pending' => FlowAccountState.pending,
@@ -131,7 +134,8 @@ class FlowAccountStatus {
       _ => throw const FormatException('Invalid account state'),
     };
     if (map['busy'] is! bool || map['stale'] is! bool ||
-        (map.containsKey('recoveryAvailable') && map['recoveryAvailable'] is! bool)) {
+        (map.containsKey('recoveryAvailable') && map['recoveryAvailable'] is! bool) ||
+        (map.containsKey('connectionRemembered') && map['connectionRemembered'] is! bool)) {
       throw const FormatException('Invalid account flags');
     }
     final errorCode = map['errorCode'];
@@ -144,17 +148,20 @@ class FlowAccountStatus {
     final refreshedAt = _accountTime(map['refreshedAt']);
     final sessionExpiresAt = _accountTime(map['sessionExpiresAt']);
     final recoveryAvailable = map['recoveryAvailable'] == true;
+    final connectionRemembered = map['connectionRemembered'] == true;
     if ((state == FlowAccountState.pending) != (pending != null) ||
         (state != FlowAccountState.connected && (profile != null || sessionExpiresAt != null || refreshedAt != null)) ||
         (state == FlowAccountState.connected && sessionExpiresAt == null) ||
         (profile != null && refreshedAt == null) ||
-        (recoveryAvailable && state != FlowAccountState.signedOut)) {
+        (recoveryAvailable && state != FlowAccountState.signedOut) ||
+        (connectionRemembered && (recoveryAvailable || state == FlowAccountState.pending ||
+            (state == FlowAccountState.connected && profile == null)))) {
       throw const FormatException('Contradictory account metadata');
     }
     return FlowAccountStatus(state: state, busy: map['busy']! as bool,
       errorCode: errorCode as String?, pending: pending, profile: profile,
       refreshedAt: refreshedAt, sessionExpiresAt: sessionExpiresAt, stale: map['stale']! as bool,
-      recoveryAvailable: recoveryAvailable);
+      recoveryAvailable: recoveryAvailable, connectionRemembered: connectionRemembered);
   }
 
   @override

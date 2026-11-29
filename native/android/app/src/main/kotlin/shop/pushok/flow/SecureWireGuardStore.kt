@@ -84,10 +84,10 @@ class SecureWireGuardStore(context: Context) {
                 .put("totalBytes", it.totalBytes ?: JSONObject.NULL)
                 .put("skippedProfileCount", it.skippedProfileCount)
                 .put("format", it.format).put("state", it.state)
-                .put("revision", it.revision ?: JSONObject.NULL)) }
+                .put("revision", it.revision ?: JSONObject.NULL).put("accessDenied", it.accessDenied)) }
             // Keep the existing key/AAD; a new schema prevents older APKs from silently
             // reading managed entitlement records as ordinary VLESS subscriptions.
-            val json = JSONObject().put("version", 5).put("profiles", profiles).put("subscriptions", subscriptions)
+            val json = JSONObject().put("version", 6).put("profiles", profiles).put("subscriptions", subscriptions)
                 .put("activeProfileId", catalog.activeProfileId ?: JSONObject.NULL)
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.ENCRYPT_MODE, key(create = true))
@@ -103,7 +103,7 @@ class SecureWireGuardStore(context: Context) {
         override fun decrypt(encrypted: String): ProfileCatalog {
             val json = JSONObject(decryptText(encrypted, catalog = true))
             val version = json.opt("version")
-            require(version in listOf(1, 2, 3, 4, 5) && json.has("activeProfileId")) { "PROFILE_LOAD_FAILED" }
+            require(version in listOf(1, 2, 3, 4, 5, 6) && json.has("activeProfileId")) { "PROFILE_LOAD_FAILED" }
             val values = json.opt("profiles") as? JSONArray ?: error("PROFILE_LOAD_FAILED")
             require(values.length() <= ProfileCatalogStore.MAX_PROFILES) { "PROFILE_LOAD_FAILED" }
             val profiles = (0 until values.length()).map { index ->
@@ -112,9 +112,9 @@ class SecureWireGuardStore(context: Context) {
                     item.opt("name") as? String ?: error("PROFILE_LOAD_FAILED"),
                     item.opt("config") as? String ?: error("PROFILE_LOAD_FAILED"),
                     if (version != 1) nullableString(item, "subscriptionId") else null,
-                    if (version in listOf(3, 4, 5)) nullableString(item, "providerId") else null,
-                    if (version in listOf(4, 5)) endpointCandidates(item) else emptyList(),
-                    if (version == 5) endpointLease(item) else null)
+                    if (version in listOf(3, 4, 5, 6)) nullableString(item, "providerId") else null,
+                    if (version in listOf(4, 5, 6)) endpointCandidates(item) else emptyList(),
+                    if (version in listOf(5, 6)) endpointLease(item) else null)
             }
             val active = json.opt("activeProfileId")
             require(active == JSONObject.NULL || active is String) { "PROFILE_LOAD_FAILED" }
@@ -123,10 +123,10 @@ class SecureWireGuardStore(context: Context) {
                 require(items.length() <= SubscriptionPolicy.MAX_SUBSCRIPTIONS) { "PROFILE_LOAD_FAILED" }
                 (0 until items.length()).map { index ->
                     val item = items.opt(index) as? JSONObject ?: error("PROFILE_LOAD_FAILED")
-                    val format = if (version in listOf(3, 4, 5)) item.opt("format") as? String
+                    val format = if (version in listOf(3, 4, 5, 6)) item.opt("format") as? String
                         ?: error("PROFILE_LOAD_FAILED") else "vless"
-                    require(version in listOf(4, 5) || format != SubscriptionFeed.MANAGED_WIREGUARD_V2_FORMAT) { "PROFILE_LOAD_FAILED" }
-                    require(version == 5 || format != SubscriptionFeed.MANAGED_WIREGUARD_V3_FORMAT) { "PROFILE_LOAD_FAILED" }
+                    require(version in listOf(4, 5, 6) || format != SubscriptionFeed.MANAGED_WIREGUARD_V2_FORMAT) { "PROFILE_LOAD_FAILED" }
+                    require(version in listOf(5, 6) || format != SubscriptionFeed.MANAGED_WIREGUARD_V3_FORMAT) { "PROFILE_LOAD_FAILED" }
                     StoredSubscription(item.opt("id") as? String ?: error("PROFILE_LOAD_FAILED"),
                         item.opt("name") as? String ?: error("PROFILE_LOAD_FAILED"),
                         item.opt("url") as? String ?: error("PROFILE_LOAD_FAILED"),
@@ -134,8 +134,9 @@ class SecureWireGuardStore(context: Context) {
                         nullableLong(item, "expiresAt"), nullableLong(item, "usedBytes"), nullableLong(item, "totalBytes"),
                         skippedProfileCount(item),
                         format,
-                        if (version in listOf(3, 4, 5)) item.opt("state") as? String ?: error("PROFILE_LOAD_FAILED") else "active",
-                        if (version in listOf(3, 4, 5)) nullableLong(item, "revision") else null)
+                        if (version in listOf(3, 4, 5, 6)) item.opt("state") as? String ?: error("PROFILE_LOAD_FAILED") else "active",
+                        if (version in listOf(3, 4, 5, 6)) nullableLong(item, "revision") else null,
+                        if (version == 6) item.opt("accessDenied") as? Boolean ?: error("PROFILE_LOAD_FAILED") else false)
                 }
             }
             return ProfileCatalog(profiles, active as? String, subscriptions)
@@ -216,5 +217,6 @@ class SecureWireGuardStore(context: Context) {
         catalogStore.importSubscription(name, url, feed, now)
     fun refreshSubscription(id: String, expectedUrl: String, feed: SubscriptionFeed.Parsed, now: Long) =
         catalogStore.refreshSubscription(id, expectedUrl, feed, now)
+    fun denySubscription(id: String, expectedUrl: String) = catalogStore.denySubscription(id, expectedUrl)
     fun deleteSubscription(id: String) = catalogStore.deleteSubscription(id)
 }

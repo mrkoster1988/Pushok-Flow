@@ -22,6 +22,7 @@ import java.security.interfaces.RSAPublicKey
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.HttpsURLConnection
 
 /** Explicit refreshes and opted-in foreground checks fetch advisory data only. */
@@ -39,7 +40,7 @@ class RouteRecommendations(activity: Activity) {
     private var pendingResult: MethodChannel.Result? = null
     private var pendingSettingsResult: MethodChannel.Result? = null
     @Volatile private var automaticRequestEpoch: Long? = null
-    @Volatile private var connection: HttpsURLConnection? = null
+    private val network = AtomicReference<BoundedNetworkCall<ByteArray>?>(null)
     @Volatile private var errorCode: String? = null
     private val signingKey: PublicKey? = try { installedSigningKey() } catch (_: Exception) { null }
     private val store = RouteRecommendationStore(PrivateStorage()) { bytes ->
@@ -54,6 +55,7 @@ class RouteRecommendations(activity: Activity) {
     companion object {
         // Shared across Activity recreation: an older writer cannot race a newer cache restore/write.
         private val io = Executors.newSingleThreadExecutor()
+        private val transport = BoundedNetworkPool("pushok-recommendations", workers = 2)
         private val automationSession = RecommendationAutomationSession()
         private val automaticRequests = RecommendationAutomaticRequests()
         private const val CHECK_TIMEOUT_MS = 40_000L
@@ -111,7 +113,8 @@ class RouteRecommendations(activity: Activity) {
     }
 
     private fun disconnect() {
-        try { connection?.disconnect() } catch (_: Exception) { /* Cancel without exposing network errors. */ }
+        // Called by pause/dispose/opt-out on the UI thread. Platform cleanup may block.
+        network.get()?.cancel()
     }
 
     private fun snapshot(errorOverride: String? = null): Map<String, Any?> {
@@ -277,46 +280,65 @@ class RouteRecommendations(activity: Activity) {
 
     private fun fetch(epoch: Long, deadline: Long, automaticEpoch: Long?): ByteArray {
         ensureActive(epoch, automaticEpoch)
+        val request = transport.newCall<ByteArray>(deadline, SystemClock::elapsedRealtime)
+        if (!network.compareAndSet(null, request)) throw RouteRecommendationFailure("RECOMMENDATIONS_BUSY")
+        try {
+            return request.run(ensureActive = { ensureActive(epoch, automaticEpoch) }) { active ->
+                fetchHttp(active, epoch, automaticEpoch)
+            }
+        } catch (failure: BoundedNetworkFailure) {
+            throw RouteRecommendationFailure(when (failure.kind) {
+                BoundedNetworkFailure.Kind.TIMEOUT -> "RECOMMENDATIONS_NETWORK_ERROR"
+                BoundedNetworkFailure.Kind.CANCELLED -> "RECOMMENDATIONS_INTERRUPTED"
+                BoundedNetworkFailure.Kind.BUSY -> "RECOMMENDATIONS_BUSY"
+            })
+        } finally { network.compareAndSet(request, null) }
+    }
+
+    private fun fetchHttp(active: BoundedNetworkCall<ByteArray>, epoch: Long, automaticEpoch: Long?): ByteArray {
+        fun check() { active.check(); ensureActive(epoch, automaticEpoch) }
         var remote: HttpsURLConnection? = null
         try {
+            check()
             remote = URL(RouteRecommendationPolicy.URL).openConnection() as? HttpsURLConnection
                 ?: throw RouteRecommendationFailure("RECOMMENDATIONS_NETWORK_ERROR")
-            connection = remote
-            ensureActive(epoch, automaticEpoch)
+            val owned = remote
+            active.setAbort { owned.disconnect() }
+            check()
             remote.instanceFollowRedirects = false
-            remote.connectTimeout = remainingTimeout(deadline, 10_000)
-            remote.readTimeout = remainingTimeout(deadline, 10_000)
+            remote.connectTimeout = active.timeout()
+            remote.readTimeout = active.timeout()
             remote.useCaches = false
             remote.setRequestProperty("Accept", "application/json")
             remote.setRequestProperty("Accept-Encoding", "identity")
             remote.setRequestProperty("Cache-Control", "no-cache, max-age=0")
             remote.setRequestProperty("User-Agent", "Pushok-Flow-Route-Recommendations")
             if (remote.responseCode != 200) throw RouteRecommendationFailure("RECOMMENDATIONS_NETWORK_ERROR")
+            check()
             if (remote.contentLengthLong > RouteRecommendationPolicy.MAX_ENVELOPE_BYTES ||
                 remote.contentEncoding?.let { it.isNotBlank() && !it.equals("identity", ignoreCase = true) } == true) {
                 throw RouteRecommendationFailure("RECOMMENDATIONS_INVALID")
             }
-            val active = remote
-            return remote.inputStream.use { input ->
+            val envelope = remote.inputStream.use { input ->
                 boundedRead(input) {
-                    ensureActive(epoch, automaticEpoch)
-                    active.readTimeout = remainingTimeout(deadline, 10_000)
+                    check()
+                    remote.readTimeout = active.timeout()
                 }
             }
+            check()
+            return envelope
         } catch (failure: RouteRecommendationFailure) {
             throw failure
+        } catch (failure: BoundedNetworkFailure) {
+            throw failure
         } catch (_: Exception) {
+            check()
             throw RouteRecommendationFailure("RECOMMENDATIONS_NETWORK_ERROR")
         } finally {
+            active.setAbort(null)
+            // Cleanup is inside the same transport budget; it never blocks the serial writer.
             try { remote?.disconnect() } catch (_: Exception) { /* No raw URLs in diagnostics. */ }
-            if (connection === remote) connection = null
         }
-    }
-
-    private fun remainingTimeout(deadline: Long, maximum: Int): Int {
-        val left = deadline - SystemClock.elapsedRealtime()
-        if (left <= 0) throw RouteRecommendationFailure("RECOMMENDATIONS_NETWORK_ERROR")
-        return left.coerceAtMost(maximum.toLong()).toInt()
     }
 
     private fun boundedRead(input: InputStream,
