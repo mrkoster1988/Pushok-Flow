@@ -32,7 +32,8 @@ class ProfileSubscriptions(
     private val disposed = AtomicBoolean(false)
     private val foreground = AtomicBoolean(false)
     private val epoch = AtomicLong(0)
-    private val downloader = SubscriptionDownloader()
+    private val downloader = SubscriptionDownloader(elapsedMs = SystemClock::elapsedRealtime,
+        endpointClock = { AndroidEndpointClock.initialize(context) })
     private val shopBridge = FlowShopBridgeClient(context)
     private val shopBinding = FlowShopBindingStore(context)
     @Volatile private var shopSyncState: String = "idle"
@@ -124,7 +125,7 @@ class ProfileSubscriptions(
                             }
                             guardedWrite(operationEpoch) { }
                             val response = downloader.fetch(normalizedUrl) { ensureActive(operationEpoch) }
-                            val feed = try { SubscriptionFeed.parse(response.body, response.userInfo, response.title) }
+                            val feed = try { SubscriptionFeed.parse(response.body, response.userInfo, response.title, response.endpointReceipt) }
                                 finally { response.body.fill(0) }
                             guardedWrite(operationEpoch) {
                                 store.importSubscription(validatedName, normalizedUrl, feed, System.currentTimeMillis())
@@ -281,25 +282,12 @@ class ProfileSubscriptions(
                 FlowShopBindingStore.fingerprint(it.url) == bound.urlHash
             }
             if (prior != null) {
-                val lease = coordinator.connectionLease() ?: throw FlowShopFailure("SHOP_LOGIN_REQUIRED")
-                shopBinding.requireOwner(lease.accountId)
-                val response = downloader.fetch(prior.url) {
-                    ensureActive(operationEpoch)
-                    coordinator.requireConnectionLease(lease)
-                }
-                val feed = try {
-                    SubscriptionFeed.parse(response.body, response.userInfo, response.title)
-                } finally { response.body.fill(0) }
-                if (!SubscriptionFeed.isManaged(feed.format)) {
+                if (!SubscriptionFeed.isManaged(prior.format)) {
                     throw FlowShopFailure("SHOP_PROTOCOL_INVALID")
                 }
-                guardedWrite(operationEpoch) {
-                    coordinator.requireConnectionLease(lease)
-                    shopBinding.requireOwner(lease.accountId)
-                    val now = System.currentTimeMillis()
-                    store.refreshSubscription(prior.id, prior.url, feed, now)
+                refresh(prior, operationEpoch, afterCommit = { feed, now ->
                     shopSyncState = effectiveShopState(feed, now)
-                }
+                })
                 return
             }
         }
@@ -314,8 +302,7 @@ class ProfileSubscriptions(
         if (reply.state != "active") {
             synchronized(lifecycleLock) {
                 ensureActive(operationEpoch)
-                coordinator.requireShopLease(lease)
-                shopSyncState = reply.state
+                coordinator.withShopLease(lease) { shopSyncState = reply.state }
             }
             return
         }
@@ -331,7 +318,7 @@ class ProfileSubscriptions(
             ensureActive(operationEpoch)
             coordinator.requireShopLease(lease)
         }
-        val feed = try { SubscriptionFeed.parse(response.body, response.userInfo, response.title) }
+        val feed = try { SubscriptionFeed.parse(response.body, response.userInfo, response.title, response.endpointReceipt) }
             finally { response.body.fill(0) }
         if (!SubscriptionFeed.isManaged(feed.format)) {
             throw FlowShopFailure("SHOP_PROTOCOL_INVALID")
@@ -339,18 +326,20 @@ class ProfileSubscriptions(
         // This entire block holds the existing MainActivity operation gate and
         // verifies the tunnel is DOWN. It never starts a connection.
         guardedWrite(operationEpoch) {
-            coordinator.requireShopLease(lease)
-            shopBinding.requireOwner(lease.accountId)
-            val previous = store.subscriptionRecords()
-            val linked = previous.firstOrNull { it.url == url }
-            // The binding commits BEFORE any personal configuration can be written.
-            shopBinding.bind(lease.accountId, url)
-            if (linked == null) {
-                store.importSubscription("Моё подключение Pushok", url, feed, System.currentTimeMillis())
-            } else {
-                store.refreshSubscription(linked.id, linked.url, feed, System.currentTimeMillis())
+            coordinator.withShopLease(lease) {
+                shopBinding.requireOwner(lease.accountId)
+                val previous = store.subscriptionRecords()
+                val linked = previous.firstOrNull { it.url == url }
+                // The binding commits BEFORE any personal configuration can be written.
+                shopBinding.bind(lease.accountId, url)
+                val now = System.currentTimeMillis()
+                if (linked == null) {
+                    store.importSubscription("Моё подключение Pushok", url, feed, now)
+                } else {
+                    store.refreshSubscription(linked.id, linked.url, feed, now)
+                }
+                shopSyncState = effectiveShopState(feed, now)
             }
-            shopSyncState = effectiveShopState(feed, System.currentTimeMillis())
         }
     }
 
@@ -373,7 +362,7 @@ class ProfileSubscriptions(
             throw FlowShopFailure("SHOP_PROTOCOL_INVALID")
         }
         val response = downloader.fetch(url, ::checkGuest)
-        val feed = try { SubscriptionFeed.parse(response.body, response.userInfo, response.title) }
+        val feed = try { SubscriptionFeed.parse(response.body, response.userInfo, response.title, response.endpointReceipt) }
             finally { response.body.fill(0) }
         if (!SubscriptionFeed.isManaged(feed.format)) throw FlowShopFailure("SHOP_PROTOCOL_INVALID")
         guardedWrite(operationEpoch) {
@@ -472,6 +461,18 @@ class ProfileSubscriptions(
     private fun snapshot(): Map<String, Any?> {
         val metadata = store.subscriptions()
         val records = store.subscriptionRecords()
+        val bound = shopBinding.binding()
+        val boundRecord = records.firstOrNull {
+            bound != null && FlowShopBindingStore.fingerprint(it.url) == bound.urlHash &&
+                SubscriptionFeed.isManaged(it.format)
+        }
+        val persistedShopState = boundRecord?.let {
+            when {
+                it.accessDenied -> "revoked"
+                it.state == "active" && (it.expiresAt ?: 0L) <= System.currentTimeMillis() -> "expired"
+                else -> it.state
+            }
+        } ?: shopSyncState
         val visibleIds = (metadata["subscriptions"] as List<*>).map { (it as Map<*, *>)["id"] }.toSet()
         val failures = synchronized(lifecycleLock) {
             pruneRefreshErrors(records)
@@ -481,7 +482,7 @@ class ProfileSubscriptions(
             "automaticUpdatesEnabled" to enabled,
             // First-login onboarding defaults to auto-import. Explicit user OFF persists.
             "shopAutoSyncEnabled" to settings.getBoolean("shop_auto_sync", true),
-            "shopSyncState" to shopSyncState,
+            "shopSyncState" to persistedShopState,
             "busy" to busy.get(),
             "errorCode" to errorCode,
             "refreshErrors" to failures,
@@ -534,43 +535,53 @@ class ProfileSubscriptions(
         val record = store.subscriptionRecords().firstOrNull { it.id == subscriptionId }
             ?: throw SubscriptionFailure("SUBSCRIPTION_NOT_FOUND")
         if (!SubscriptionFeed.isManaged(record.format)) return
-        val bound = shopBinding.binding()
-        val coordinator = FlowAccountCoordinator.get(context)
-        val lease = if (bound != null && FlowShopBindingStore.fingerprint(record.url) == bound.urlHash) {
-            val lease = coordinator.connectionLease()
-                ?: throw FlowShopFailure("SHOP_LOGIN_REQUIRED")
-            if (!lease.accountId.equals(bound.accountId, ignoreCase = true)) {
-                throw FlowShopFailure("SHOP_ACCOUNT_CHANGED")
-            }
-            lease
-        } else null
-        fun ensureOwner() { lease?.let(coordinator::requireConnectionLease) }
+        val lease = boundConnectionLease(record)
         refresh(record, operationEpoch,
             timeoutMs = ManagedConnectionPolicy.CONNECT_REFRESH_TIMEOUT_MS,
-            allowCachedNetworkFailure = true, ensureAuthority = ::ensureOwner,
+            allowCachedNetworkFailure = true, lease = lease,
             beforeCommit = { selected() })
         guardedWrite(operationEpoch) {
-            ensureOwner()
-            val current = store.subscriptionRecords().firstOrNull { it.id == subscriptionId }
-                ?: throw SubscriptionFailure("SUBSCRIPTION_NOT_FOUND")
-            if (current.state == "revoked") throw SubscriptionFailure("SUBSCRIPTION_REVOKED")
-            if (current.state != "active" || current.expiresAt == null ||
-                current.expiresAt <= System.currentTimeMillis()) throw SubscriptionFailure("SUBSCRIPTION_EXPIRED")
-            val metadata = store.metadata()
-            val selectedId = metadata["activeProfileId"] as? String
-                ?: throw SubscriptionFailure("SUBSCRIPTION_EMPTY")
-            val active = (metadata["profiles"] as? List<*>)?.mapNotNull { it as? Map<*, *> }
-                ?.firstOrNull { it["id"] == selectedId }
-                ?: throw ProfileCatalogFailure("PROFILE_NOT_FOUND")
-            if (active["subscriptionId"] != subscriptionId) throw ProfileCatalogFailure("PROFILE_CHANGED")
-            store.load(selectedId) ?: throw ProfileCatalogFailure("PROFILE_NOT_FOUND")
+            withConnectionAuthority(lease) {
+                val current = store.subscriptionRecords().firstOrNull { it.id == subscriptionId }
+                    ?: throw SubscriptionFailure("SUBSCRIPTION_NOT_FOUND")
+                if (current.accessDenied || current.state == "revoked") throw SubscriptionFailure("SUBSCRIPTION_REVOKED")
+                if (current.state != "active" || current.expiresAt == null ||
+                    current.expiresAt <= System.currentTimeMillis()) throw SubscriptionFailure("SUBSCRIPTION_EXPIRED")
+                val metadata = store.metadata()
+                val selectedId = metadata["activeProfileId"] as? String
+                    ?: throw SubscriptionFailure("SUBSCRIPTION_EMPTY")
+                val active = (metadata["profiles"] as? List<*>)?.mapNotNull { it as? Map<*, *> }
+                    ?.firstOrNull { it["id"] == selectedId }
+                    ?: throw ProfileCatalogFailure("PROFILE_NOT_FOUND")
+                if (active["subscriptionId"] != subscriptionId) throw ProfileCatalogFailure("PROFILE_CHANGED")
+                store.load(selectedId) ?: throw ProfileCatalogFailure("PROFILE_NOT_FOUND")
+            }
         }
     }
 
+    /** Every refresh path, including manual/automatic, uses the bound account authority. */
+    private fun boundConnectionLease(record: StoredSubscription): FlowShopConnectionLease? {
+        val bound = shopBinding.binding() ?: return null
+        if (FlowShopBindingStore.fingerprint(record.url) != bound.urlHash) return null
+        val lease = FlowAccountCoordinator.get(context).connectionLease()
+            ?: throw FlowShopFailure("SHOP_LOGIN_REQUIRED")
+        shopBinding.requireOwner(lease.accountId)
+        return lease
+    }
+
+    private fun <T> withConnectionAuthority(lease: FlowShopConnectionLease?, action: () -> T): T =
+        if (lease == null) action() else FlowAccountCoordinator.get(context).withConnectionLease(lease) {
+            shopBinding.requireOwner(lease.accountId)
+            action()
+        }
+
     private fun refresh(record: StoredSubscription, operationEpoch: Long,
         isolateProviderFailure: Boolean = false, timeoutMs: Long = 40_000L,
-        allowCachedNetworkFailure: Boolean = false, ensureAuthority: () -> Unit = {},
-        beforeCommit: () -> Unit = {}) {
+        allowCachedNetworkFailure: Boolean = false,
+        lease: FlowShopConnectionLease? = boundConnectionLease(record),
+        beforeCommit: () -> Unit = {},
+        afterCommit: (SubscriptionFeed.Parsed, Long) -> Unit = { _, _ -> }) {
+        fun ensureAuthority() { lease?.let(FlowAccountCoordinator.get(context)::requireConnectionLease) }
         // Reserve only after the authoritative tunnel-state check succeeds. An active Flow
         // connection does not consume the retry window or lose its selected configuration.
         guardedWrite(operationEpoch) { ensureAuthority() }
@@ -582,25 +593,32 @@ class ProfileSubscriptions(
                 ensureActive(operationEpoch)
                 ensureAuthority()
             }
-            try { SubscriptionFeed.parse(response.body, response.userInfo, response.title) }
+            try { SubscriptionFeed.parse(response.body, response.userInfo, response.title, response.endpointReceipt) }
                 finally { response.body.fill(0) }
         } catch (failure: SubscriptionFailure) {
             if (failure.code !in PROVIDER_ERRORS) throw failure
+            // A confirmed 401/403/410 is durable access denial, not a transient fetch error.
+            // Keep the original revision and configuration for validated recovery, but never
+            // reconnect through cached network fallback after a process restart.
+            if (failure.code == "SUBSCRIPTION_AUTH_REQUIRED" && SubscriptionFeed.isManaged(record.format)) {
+                guardedWrite(operationEpoch) {
+                    withConnectionAuthority(lease) { store.denySubscription(record.id, record.url) }
+                }
+            }
             var cachedAllowed = false
             synchronized(lifecycleLock) {
-                // OFF, pause and disposal dominate a concurrent provider error. Never
-                // publish it as a completed attempt or proceed to another provider.
                 ensureActive(operationEpoch)
-                ensureAuthority()
-                val records = store.subscriptionRecords()
-                val current = records.firstOrNull { it.id == record.id }
-                    ?: throw SubscriptionFailure("SUBSCRIPTION_NOT_FOUND")
-                if (current.url != record.url) throw SubscriptionFailure("SUBSCRIPTION_CHANGED")
-                pruneRefreshErrors(records)
-                refreshErrors[record.id] = RefreshError(record.url, failure.code)
-                cachedAllowed = allowCachedNetworkFailure &&
-                    ManagedConnectionPolicy.canUseCached(failure.code, current.state,
-                        current.expiresAt, System.currentTimeMillis())
+                withConnectionAuthority(lease) {
+                    val records = store.subscriptionRecords()
+                    val current = records.firstOrNull { it.id == record.id }
+                        ?: throw SubscriptionFailure("SUBSCRIPTION_NOT_FOUND")
+                    if (current.url != record.url) throw SubscriptionFailure("SUBSCRIPTION_CHANGED")
+                    pruneRefreshErrors(records)
+                    refreshErrors[record.id] = RefreshError(record.url, failure.code)
+                    cachedAllowed = allowCachedNetworkFailure && !current.accessDenied &&
+                        ManagedConnectionPolicy.canUseCached(failure.code, current.state,
+                            current.expiresAt, System.currentTimeMillis())
+                }
             }
             // Only the network/parse boundary may choose the old, unexpired lease.
             // A similarly named storage exception below must still abort Connect.
@@ -611,10 +629,13 @@ class ProfileSubscriptions(
         // Only the download/parse boundary above may be isolated. Catalog, capacity,
         // tunnel and settings errors remain fatal even if their public code overlaps.
         guardedWrite(operationEpoch) {
-            ensureAuthority()
-            beforeCommit()
-            store.refreshSubscription(record.id, record.url, feed, System.currentTimeMillis())
-            refreshErrors.remove(record.id)
+            withConnectionAuthority(lease) {
+                beforeCommit()
+                val now = System.currentTimeMillis()
+                store.refreshSubscription(record.id, record.url, feed, now)
+                refreshErrors.remove(record.id)
+                afterCommit(feed, now)
+            }
         }
     }
 

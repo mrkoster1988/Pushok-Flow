@@ -23,6 +23,14 @@ internal class FlowAccountCoordinator {
     fun requireShopLease(lease: FlowShopSessionLease) {
         if (current !== lease) throw FlowShopFailure("SHOP_ACCOUNT_CHANGED")
     }
+    fun <T> withConnectionLease(lease: FlowShopConnectionLease, action: () -> T): T {
+        requireConnectionLease(lease)
+        return action()
+    }
+    fun <T> withShopLease(lease: FlowShopSessionLease, action: () -> T): T {
+        requireShopLease(lease)
+        return action()
+    }
 }
 internal class FlowShopBridgeClient(context: Context) {
     companion object {

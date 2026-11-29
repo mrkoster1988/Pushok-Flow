@@ -104,7 +104,7 @@ class SubscriptionsCard extends StatelessWidget {
         ]),
         const SizedBox(height: 8),
         Text(entry.isWireGuard
-            ? '${entry.host} · Сохранено серверов: ${entry.profileCount}'
+            ? '${entry.host} · ${entry.state == 'active' ? 'Сохранено' : 'Доступных'} серверов: ${entry.profileCount}'
             : '${entry.host} · Серверов: ${entry.profileCount}',
           style: const TextStyle(color: PushokPalette.muted)),
         if (entry.skippedProfileCount > 0) ...[

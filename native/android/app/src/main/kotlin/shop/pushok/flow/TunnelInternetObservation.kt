@@ -7,7 +7,7 @@ internal class TunnelInternetObservation(
 ) {
     companion object {
         val unknown = TunnelInternetObservation("unknown") { false }
-        private val statuses = setOf("ok", "dns", "https", "unknown")
+        private val statuses = setOf("ok", "dns", "https", "service", "unknown")
     }
 
     fun currentResult(): String = try {

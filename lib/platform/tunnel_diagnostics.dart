@@ -142,7 +142,8 @@ class TunnelDiagnostics {
     final state = value['state'];
     final error = _safeErrorCode(value['lastErrorCode']);
     const managedStates = {'idle', 'checking', 'ready', 'waiting_network', 'switching',
-      'guard_required', 'exhausted', 'unavailable', 'authorization_required', 'subscription_expired'};
+      'guard_required', 'exhausted', 'unavailable', 'probe_unavailable',
+      'authorization_required', 'subscription_expired'};
     final managed = value['managedRecovery'] is String && managedStates.contains(value['managedRecovery'])
         ? value['managedRecovery'] as String : 'idle';
     // Payloads from the original bridge do not include a protocol. An explicit

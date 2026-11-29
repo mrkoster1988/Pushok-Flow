@@ -431,6 +431,13 @@ class PushokAccountCardState extends State<PushokAccountCard> with WidgetsBindin
       if (mounted && _foreground && epoch == _shopEpoch) {
         setState(() {
           _shopError = subscriptionErrorMessage(error);
+          if (error is PlatformException) {
+            if ({'SUBSCRIPTION_AUTH_REQUIRED', 'SUBSCRIPTION_REVOKED'}.contains(error.code)) {
+              _shopSyncState = 'revoked';
+            } else if (error.code == 'SUBSCRIPTION_EXPIRED') {
+              _shopSyncState = 'expired';
+            }
+          }
           if (error is PlatformException && error.code == 'SHOP_RATE_LIMITED') {
             _startShopRateLimitCooldown();
           } else {

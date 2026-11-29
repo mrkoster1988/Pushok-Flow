@@ -483,24 +483,17 @@ class BootstrapScriptTests(unittest.TestCase):
         for tool in ("bootstrap_android.sh", "patch_android_project.py"):
             shutil.copy2(ROOT / "tools" / tool, self.project / "tools" / tool)
 
-        self.native_names = (
-            "MainActivity.kt", "TunnelInternet.kt", "TunnelInternetObservation.kt", "TunnelDiagnosticLifecycle.kt", "TunnelInternetPolicy.kt", "TunnelInternetProbe.kt", "OwnedTunnelNetwork.kt", "TunnelLatencyProbe.kt", "TunnelLatencyObservation.kt", "TunnelLatency.kt", "DeviceTraffic.kt", "FlowTile.kt", "FlowWidget.kt", "FlowPush.kt", "WireGuardRouting.kt", "ConnectionProfile.kt", "VlessProfile.kt",
-            "XrayConfig.kt", "XrayNetworkPolicy.kt", "XrayNetworkMonitor.kt", "XrayDnsWire.kt", "XrayDnsBridge.kt", "XrayTunnelStatus.kt", "XrayLifecycle.kt", "XrayTunnelClient.kt", "XrayVpnService.kt", "SecureWireGuardStore.kt",
-            "LocalDecisionMemory.kt", "TunnelHealth.kt", "TunnelConnectionSession.kt", "ManagedConnectionPolicy.kt", "ManagedWireGuardRecovery.kt", "AppUpdates.kt", "UpdatePolicy.kt",
-            "UpdateCoordinator.kt", "UpdateWorker.kt", "UpdateInstallReceiver.kt", "UpdateReplacedReceiver.kt",
-            "UpdateAutomationPolicy.kt",
-            "FlowAccount.kt", "FlowAccountPolicy.kt", "FlowAccountSessionManager.kt", "FlowAccountStore.kt", "FlowAccountClient.kt", "FlowShopBridgePolicy.kt", "FlowShopBridgeClient.kt", "TelegramProxyLink.kt", "DirectBrowserProxy.kt", "BrowserProxyPolicy.kt", "FlowBrowserVpnService.kt", "FlowShopBindingStore.kt",
-            "ProfileScreenProtection.kt", "ProfileProtectionPolicy.kt",
-            "WireGuardProfileImport.kt", "ProfileImportWork.kt", "ProfileImportReader.kt", "ProfileImportPayload.kt", "ProfileQrDecoder.kt",
-            "ProfileQrCameraDecoder.kt", "ProfileQrImageReader.kt", "ProfileQrSession.kt", "WireGuardQrActivity.kt",
-            "ProfileCatalogStore.kt", "ProfileOperationGate.kt", "SubscriptionPolicy.kt", "SubscriptionFeed.kt", "ManagedWireGuardFeed.kt", "ManagedWireGuardEndpoints.kt", "ManagedEndpointSelection.kt", "ManagedEndpointNetwork.kt",
-            "SubscriptionLinks.kt", "BoundedNetworkCall.kt", "SubscriptionDownloader.kt", "ProfileSubscriptions.kt", "RouteSettingsStore.kt", "RouteAppAvailability.kt",
-            "RouteRecommendationPolicy.kt", "RouteRecommendationStore.kt", "RecommendationAutomation.kt", "RouteRecommendations.kt",
-        )
+        # Derive fixtures from production sources, independently of the shell's
+        # copy allowlist. A duplicated allowlist previously missed both new
+        # endpoint clock/freshness dependencies and let source-only CI pass.
+        source_root = ROOT / "native/android/app/src/main/kotlin/shop/pushok/flow"
+        self.native_sources = {path.relative_to(source_root): path.read_bytes()
+                               for path in source_root.rglob("*.kt")}
         native = self.project / "native/android/app/src/main/kotlin/shop/pushok/flow"
         native.mkdir(parents=True)
-        for name in self.native_names:
-            (native / name).write_text(f"// Pushok native {name}\n", encoding="utf-8")
+        for name, content in self.native_sources.items():
+            (native / name).parent.mkdir(parents=True, exist_ok=True)
+            (native / name).write_bytes(content)
         native_resources = self.project / "native/android/app/src/main/res/xml"
         native_resources.mkdir(parents=True)
         (native_resources / "update_paths.xml").write_text(
@@ -593,12 +586,6 @@ sys.exit(int(os.environ.get("FLOW_STUB_EXIT", "0")))
         self.assertFalse((android / "app/src/main/kotlin/shop/pushok/pushok_flow/MainActivity.kt").exists())
         self.assertEqual((android / "app/src/main/res/xml/update_paths.xml").read_text(),
                          '<paths><files-path name="updates" path="updates/" /></paths>\n')
-        for name in self.native_names:
-            if name.startswith("Xray") or name == "VlessProfile.kt":
-                self.assertFalse((android / "app/src/main/kotlin/shop/pushok/flow" / name).exists())
-                continue
-            self.assertEqual((android / "app/src/main/kotlin/shop/pushok/flow" / name).read_text(),
-                             f"// Pushok native {name}\n")
         initial = {str(path.relative_to(android)): path.read_bytes()
                    for path in android.rglob("*") if path.is_file()}
         self.bootstrap()
@@ -606,6 +593,21 @@ sys.exit(int(os.environ.get("FLOW_STUB_EXIT", "0")))
         self.assertEqual(len(self.calls.read_text().splitlines()), 1)
         self.assertEqual({str(path.relative_to(android)): path.read_bytes()
                           for path in android.rglob("*") if path.is_file()}, initial)
+
+    def test_bootstrap_copies_complete_runtime_source_inventory(self):
+        self.bootstrap()
+        generated = self.project / "android/app/src/main/kotlin/shop/pushok/flow"
+        actual = {path.relative_to(generated): path.read_bytes() for path in generated.rglob("*.kt")}
+        # Xray/VLESS are retired; VpnBypassConfigurator is an unwired reference
+        # helper. Runtime routing is implemented by WireGuardRouting instead.
+        expected = {name: content for name, content in self.native_sources.items()
+                    if not name.name.startswith("Xray")
+                    and name.name not in ("VlessProfile.kt", "VpnBypassConfigurator.kt")}
+        self.assertEqual(set(actual), set(expected),
+                         "Bootstrap must copy every runtime Kotlin source, including new dependencies")
+        for name, content in expected.items():
+            with self.subTest(source=str(name)):
+                self.assertEqual(actual[name], content)
 
     def test_failed_generation_cleans_temporary_files_and_leaves_app_untouched(self):
         self.environment["FLOW_STUB_EXIT"] = "7"

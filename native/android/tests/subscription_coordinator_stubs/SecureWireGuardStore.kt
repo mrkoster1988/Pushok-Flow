@@ -1,13 +1,13 @@
 package shop.pushok.flow
 
 /** Android encryption/storage boundary only; all catalog transitions use production code. */
-class SecureWireGuardStore {
-    private var storedCiphertext: String? = null
+class SecureWireGuardStore(source: SecureWireGuardStore? = null) {
+    private var storedCiphertext: String? = source?.storedCiphertext
     var writes = 0
         private set
     var failWrites = false
     var refreshFailure: Exception? = null
-    private var sequence = 0
+    private var sequence: Int = source?.sequence ?: 0
     private val storage = object : ProfileCatalogStorage {
         override fun read() = EncryptedProfileRecords(storedCiphertext, null)
         override fun replaceCatalog(encrypted: String): Boolean {
@@ -17,7 +17,7 @@ class SecureWireGuardStore {
             return true
         }
     }
-    private val cipher = object : ProfileCatalogCipher {
+    private val cipher: ProfileCatalogCipher = source?.cipher ?: object : ProfileCatalogCipher {
         private val values = mutableMapOf<String, ProfileCatalog>()
         override fun encrypt(catalog: ProfileCatalog): String {
             val token = "test-cipher-${values.size}"
@@ -40,6 +40,7 @@ class SecureWireGuardStore {
         refreshFailure?.let { throw it }
         catalogStore.refreshSubscription(id, url, feed, now)
     }
+    fun denySubscription(id: String, url: String) = catalogStore.denySubscription(id, url)
     fun deleteSubscription(id: String) = catalogStore.deleteSubscription(id)
 
     /** Simulate an independently replaced encrypted catalog while a fetch is in flight. */

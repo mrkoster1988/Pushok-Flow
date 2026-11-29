@@ -9,7 +9,11 @@ import com.wireguard.config.Config
 internal object ManagedEndpointNetwork {
     private val selection = ManagedEndpointSelection()
 
-    class Prepared(val config: Config, private val currentNetwork: () -> Boolean = { true }) {
+    class Prepared(private val original: Config, private val candidate: Config? = null,
+        private val fresh: () -> Boolean = { false }, private val currentNetwork: () -> Boolean = { true }) {
+        // Recheck at the actual initial backend call: delayed permission/routing work
+        // cannot carry a stale choice into UP. Existing UP tunnels never read this.
+        val config: Config get() = if (candidate != null && fresh()) candidate else original
         fun requireCurrent() {
             if (!currentNetwork()) throw TunnelConnectionFailure("WG_CONNECT_FAILED")
         }
@@ -17,10 +21,11 @@ internal object ManagedEndpointNetwork {
     }
 
     fun prepare(context: Context, config: Config, candidates: List<ManagedEndpointCandidate>,
-        ensureActive: () -> Unit, selector: ManagedEndpointSelection = selection): Prepared {
+        ensureActive: () -> Unit, selector: ManagedEndpointSelection = selection,
+        fresh: () -> Boolean = { false }): Prepared {
         ensureActive()
         ManagedWireGuardEndpoints.validate(candidates, config)
-        if (candidates.isEmpty()) return Prepared(config)
+        if (candidates.isEmpty() || !fresh()) return Prepared(config)
         val manager = context.getSystemService(ConnectivityManager::class.java) ?: return Prepared(config)
         val network = manager.activeNetwork ?: return Prepared(config)
         fun physicalDefault(): Boolean {
@@ -37,7 +42,7 @@ internal object ManagedEndpointNetwork {
         // Android may route IPv4 through a stacked CLAT interface. Ask the socket API.
         val selected = selector.select(candidates, ensureActive, ::current, network::bindSocket)
         ensureActive()
-        return Prepared(selected?.let { ManagedWireGuardEndpoints.apply(config, it) } ?: config, ::current)
+        return Prepared(config, selected?.let { ManagedWireGuardEndpoints.apply(config, it) }, fresh, ::current)
             .also { it.requireCurrent() }
     }
 }

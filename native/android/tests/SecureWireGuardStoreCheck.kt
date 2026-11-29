@@ -105,7 +105,7 @@ private fun encryptedRoundTripAndBackwardCompatibility() {
     check(recreated.subscriptionRecords().single().skippedProfileCount == 2)
     check(recreated.metadata()["activeProfileId"] == selected && recreated.load() == LINK)
     val json = decryptCatalog(context)
-    check(json.getInt("version") == 4)
+    check(json.getInt("version") == 6)
     check(json.getJSONArray("subscriptions").getJSONObject(0).getInt("skippedProfileCount") == 2)
 
     // An existing v2 record without this optional field remains readable with the same AAD/key.
@@ -136,7 +136,7 @@ private fun encryptedRoundTripAndBackwardCompatibility() {
     check(manual.subscriptionRecords().isEmpty() && manual.load() == LINK)
     check(manual.metadata()["activeProfileId"] == selected)
     manual.save(LINK, name = "Manual")
-    check(decryptCatalog(context).getInt("version") == 4)
+    check(decryptCatalog(context).getInt("version") == 6)
     check(SecureWireGuardStore(context.recreated()).load() == LINK)
 }
 
@@ -172,7 +172,7 @@ private fun managedCatalogRoundTripAndStrictV3() {
     val selected = store.metadata()["activeProfileId"]
     check(SecureWireGuardStore(context.recreated()).load() == config)
     val json = decryptCatalog(context)
-    check(json.getInt("version") == 4)
+    check(json.getInt("version") == 6)
     val stored = json.getJSONArray("subscriptions").getJSONObject(0)
     check(stored.getString("format") == "wireguard-v1" && stored.getString("state") == "active")
     check(stored.getLong("revision") == 1L)
@@ -246,7 +246,7 @@ private fun v2EndpointRoundTripMigrationAndCorruption() {
     check(recreated.subscriptionRecords().single().format == "wireguard-v2")
     check(recreated.subscriptionRecords().single().revision == 1L)
     val saved = decryptCatalog(context)
-    check(saved.getInt("version") == 4)
+    check(saved.getInt("version") == 6)
     check(saved.getJSONArray("profiles").getJSONObject(0).getJSONArray("endpointCandidates").length() == 2)
     val public = recreated.metadata().toString() + recreated.subscriptions().toString()
     val encrypted = preferences(context).getString(CATALOG_FIELD, null)!!
@@ -280,14 +280,128 @@ private fun v2EndpointRoundTripMigrationAndCorruption() {
     check(SecureWireGuardStore(context.recreated()).endpointCandidates(selected, config) == candidates)
 }
 
+private fun v3ProofPersistsWithoutRenewalAndRejectsCorruption() {
+    val context = Context()
+    val store = SecureWireGuardStore(context)
+    val config = "[Interface]\nPrivateKey = AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=\n" +
+        "Address = 10.77.0.2/32\n[Peer]\nPublicKey = AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=\n" +
+        "Endpoint = vpn.example.invalid:51820\nAllowedIPs = 0.0.0.0/0, ::/0\n"
+    val candidates = listOf(ManagedEndpointCandidate("primary", 20, 4, "8.8.8.8", 51820),
+        ManagedEndpointCandidate("alternate", 7, 6, "2606:4700:4700::1111", 51820))
+    fun feed(version: Int) = SubscriptionFeed.Parsed(listOf(SubscriptionFeed.Entry("Device", config, "profile", candidates,
+        if (version == 3) 1_700_000_180_000 else null)), null, 4_102_444_800_000, null, null,
+        format = if (version == 3) "wireguard-v3" else "wireguard-v2", revision = 1,
+        generatedAt = if (version == 3) 1_700_000_000_000 else null,
+        endpointReceipt = if (version == 3) ManagedEndpointReceipt(ManagedEndpointClockSample("boot:100", 50_000), "a".repeat(32)) else null,
+        requestNonce = if (version == 3) "a".repeat(32) else null)
+    val url = "https://example.com/private-v3-link"
+    val id = store.importSubscription("Managed", url, feed(2), 1)
+    val selected = store.metadata()["activeProfileId"] as String
+    val legacy = decryptCatalog(context)
+    legacy.put("version", 4)
+    legacy.getJSONArray("profiles").getJSONObject(0).remove("endpointLease")
+    replaceCatalog(context, legacy)
+    val old = SecureWireGuardStore(context.recreated())
+    check(old.load() == config && old.endpointCandidates(selected, config) == candidates)
+    check(old.endpointLease(selected, config) == null)
+    store.refreshSubscription(id, url, feed(3), 2)
+    val lease = checkNotNull(store.endpointLease(selected, config))
+    val restarted = SecureWireGuardStore(context.recreated())
+    check(restarted.endpointLease(selected, config) == lease)
+    check(lease.fresh(ManagedEndpointClockSample("boot:100", 228_999)))
+    check(!lease.fresh(ManagedEndpointClockSample("boot:100", 229_000)))
+    check(!lease.fresh(ManagedEndpointClockSample("boot:101", 100_000)))
+    check(!lease.fresh(ManagedEndpointClockSample("boot:100", 49_999)))
+    restarted.validateActive(selected, config, candidates)
+    check(restarted.load() == config && restarted.metadata()["activeProfileId"] == selected)
+    val saved = decryptCatalog(context)
+    check(saved.getInt("version") == 6)
+    fun profile(json: JSONObject) = json.getJSONArray("profiles").getJSONObject(0)
+    fun proof(json: JSONObject) = profile(json).getJSONObject("endpointLease")
+    val corruptions = listOf<(JSONObject) -> Unit>(
+        { it.put("version", 4) },
+        { profile(it).remove("endpointLease") },
+        { profile(it).put("endpointLease", false) },
+        { proof(it).put("epoch", "") },
+        { proof(it).put("startedElapsedMs", -1) },
+        { proof(it).put("startedElapsedMs", "50000") },
+        { proof(it).put("validUntilElapsedMs", 50_000) },
+        { proof(it).put("validUntilElapsedMs", 230_001) },
+        { proof(it).put("unknown", 1) },
+        { it.getJSONArray("subscriptions").getJSONObject(0).put("format", "wireguard-v2") },
+    )
+    for (corrupt in corruptions) {
+        val changed = JSONObject(saved.toString())
+        corrupt(changed)
+        replaceCatalog(context, changed)
+        val before = preferences(context).getString(CATALOG_FIELD, null)
+        expectCorruptCatalog { SecureWireGuardStore(context.recreated()).load() }
+        check(preferences(context).getString(CATALOG_FIELD, null) == before)
+    }
+    replaceCatalog(context, saved)
+    val public = restarted.metadata().toString() + restarted.subscriptions().toString()
+    val encrypted = preferences(context).getString(CATALOG_FIELD, null)!!
+    check(!public.contains("boot:100") && !encrypted.contains("boot:100"))
+}
+
+private fun durableDenialMigratesV5WithoutLosingEndpointProof() {
+    val context = Context()
+    val store = SecureWireGuardStore(context)
+    val config = "[Interface]\nPrivateKey = AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=\n" +
+        "Address = 10.77.0.2/32\n[Peer]\nPublicKey = AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=\n" +
+        "Endpoint = vpn.example.invalid:51820\nAllowedIPs = 0.0.0.0/0, ::/0\n"
+    val choices = listOf(ManagedEndpointCandidate("primary", 1, 4, "8.8.8.8", 51820))
+    val feed = SubscriptionFeed.Parsed(listOf(SubscriptionFeed.Entry("Device", config, "profile", choices,
+        1_700_000_180_000)), null, 4_102_444_800_000, null, null, format = "wireguard-v3", revision = 19,
+        generatedAt = 1_700_000_000_000,
+        endpointReceipt = ManagedEndpointReceipt(ManagedEndpointClockSample("boot:100", 50_000), "a".repeat(32)),
+        requestNonce = "a".repeat(32))
+    val url = "https://example.com/denied-managed-feed"
+    val id = store.importSubscription("Managed", url, feed, 1)
+    val selected = store.metadata()["activeProfileId"] as String
+    val lease = store.endpointLease(selected, config)
+    val v5 = decryptCatalog(context).put("version", 5)
+    v5.getJSONArray("subscriptions").getJSONObject(0).remove("accessDenied")
+    replaceCatalog(context, v5)
+    val migrated = SecureWireGuardStore(context.recreated())
+    check(!migrated.subscriptionRecords().single().accessDenied)
+    check(migrated.endpointLease(selected, config) == lease)
+    migrated.denySubscription(id, url)
+    val encrypted = decryptCatalog(context)
+    check(encrypted.getInt("version") == 6)
+    check(encrypted.getJSONArray("profiles").getJSONObject(0).getJSONObject("endpointLease").toString() ==
+        v5.getJSONArray("profiles").getJSONObject(0).getJSONObject("endpointLease").toString())
+    val restarted = SecureWireGuardStore(context.recreated())
+    val record = restarted.subscriptionRecords().single()
+    check(record.accessDenied && record.state == "active" && record.revision == 19L)
+    check(singleMetadata(restarted)["state"] == "revoked" && singleMetadata(restarted)["profileCount"] == 0)
+    check(((restarted.metadata()["profiles"] as List<*>).single() as Map<*, *>)["accessDenied"] == true)
+    check((runCatching { restarted.load() }.exceptionOrNull() as ProfileCatalogFailure).code == "SUBSCRIPTION_REVOKED")
+    for (value in listOf<Any?>(null, JSONObject.NULL, "true", 1)) {
+        val broken = JSONObject(encrypted.toString())
+        val subscription = broken.getJSONArray("subscriptions").getJSONObject(0)
+        if (value == null) subscription.remove("accessDenied") else subscription.put("accessDenied", value)
+        replaceCatalog(context, broken)
+        expectCorruptCatalog { SecureWireGuardStore(context.recreated()).load() }
+    }
+    replaceCatalog(context, encrypted)
+    restarted.refreshSubscription(id, url, feed, 2)
+    val recovered = SecureWireGuardStore(context.recreated())
+    check(!recovered.subscriptionRecords().single().accessDenied)
+    check(recovered.load() == config && recovered.endpointLease(selected, config) == lease)
+    check(singleMetadata(recovered)["profileCount"] == 1 && singleMetadata(recovered)["state"] == "active")
+}
+
 fun main() {
     check(Security.getProvider("AndroidKeyStore") == null)
     Security.addProvider(SubscriptionStoreFixtureProvider())
     try {
+        durableDenialMigratesV5WithoutLosingEndpointProof()
         encryptedRoundTripAndBackwardCompatibility()
         corruptCountsCannotSilentlyBecomeZero()
         managedCatalogRoundTripAndStrictV3()
         v2EndpointRoundTripMigrationAndCorruption()
+        v3ProofPersistsWithoutRenewalAndRejectsCorruption()
         check(SubscriptionStoreFixtureKey.reads > 0)
         println("Actual profile store: encrypted endpoint round trip, v1/v2/v3/v4 compatibility, tombstones and corrupt-record rejection checks passed")
     } finally { Security.removeProvider("AndroidKeyStore") }

@@ -22,6 +22,8 @@ internal class TunnelInternetProbe(
         private const val MAX_STATUS_BYTES = 256
         private const val ATTEMPT_MS = 2_500L
         private const val SOCKET_MS = 1_500
+        // RFC 9112 reason-phrase bytes are opaque; only the numeric code is used.
+        private val statusLine = Regex("HTTP/1\\.[01] ([1-5][0-9]{2})(?: [\\t\\x20-\\x7e\\x80-\\xff]*)?\\r")
         private val sharedPool = BoundedNetworkPool("flow-internet-probe")
     }
 
@@ -53,12 +55,19 @@ internal class TunnelInternetProbe(
                     active.check()
                     ensureCurrent()
                     try {
-                        if (exchange(address, sockets, tls, active, ::ensureCurrent)) return@run "ok"
+                        // Any valid HTTP response proves this HTTPS service answered.
+                        // Stop on a service error: retrying another address after a 429
+                        // adds load and could replace this evidence with a path timeout.
+                        return@run exchange(address, sockets, tls, active, ::ensureCurrent) {
+                            phase.set(it)
+                        }
                     } catch (obsolete: ObsoleteProbe) {
                         throw obsolete
                     } catch (bounded: BoundedNetworkFailure) {
                         throw bounded
                     } catch (_: Exception) {
+                        val answered = phase.get()
+                        if (answered == "ok" || answered == "service") return@run answered
                         // Try only another address already approved by the same VPN routes.
                     }
                 }
@@ -82,7 +91,8 @@ internal class TunnelInternetProbe(
         tls: SSLSocketFactory,
         call: BoundedNetworkCall<String>,
         ensureCurrent: () -> Unit,
-    ): Boolean {
+        responseAnswered: (String) -> Unit,
+    ): String {
         val attemptDeadline = elapsedMs() + ATTEMPT_MS
         fun timeout(): Int {
             ensureCurrent()
@@ -112,7 +122,8 @@ internal class TunnelInternetProbe(
                     secure.soTimeout = timeout()
                     secure.startHandshake()
                     // Certificate trust and hostname verification remain enabled.
-                    // An HTTP redirect is a diagnostic failure, never a new destination.
+                    // Redirects and unexpected statuses are unavailable checks, never
+                    // new destinations or evidence that this WireGuard peer failed.
                     secure.soTimeout = timeout()
                     secure.outputStream.write(("GET / HTTP/1.1\r\nHost: $HOST\r\n" +
                         "Connection: close\r\nAccept: */*\r\n\r\n").toByteArray(Charsets.US_ASCII))
@@ -124,9 +135,19 @@ internal class TunnelInternetProbe(
                         if (byte < 0) throw IOException()
                         if (byte == 10) {
                             val line = status.toString()
-                            return line.matches(Regex("HTTP/1\\.[01] 200(?: [^\\r\\n]*)?\\r"))
+                            val code = statusLine.matchEntire(line)?.groupValues?.get(1)
+                                ?: throw IOException()
+                            // A provider may return late despite SO_TIMEOUT. Record
+                            // only a still-owned response within the original deadline.
+                            timeout()
+                            val outcome = if (code == "200") "ok" else "service"
+                            // Includes 1xx (no final result), unexpected 2xx, redirects,
+                            // 4xx (especially rate limiting) and service-side 5xx. Keep
+                            // this observation even if socket cleanup fails or times out.
+                            responseAnswered(outcome)
+                            return outcome
                         }
-                        if (byte != 13 && byte !in 32..126) throw IOException()
+                        if (byte != 9 && byte != 13 && byte !in 32..126 && byte !in 128..255) throw IOException()
                         status.append(byte.toChar())
                     }
                     throw IOException()

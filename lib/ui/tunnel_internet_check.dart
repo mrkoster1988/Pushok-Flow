@@ -17,11 +17,14 @@ class _TunnelInternetCheckState extends State<TunnelInternetCheck> {
 
   Future<void> check() async {
     setState(() { checking = true; outcome = null; feedback = null; });
-    String? result;
+    String result = 'unknown';
     try {
-      result = await channel.invokeMethod<String>('checkTunnelInternet')
+      final response = await channel.invokeMethod<String>('checkTunnelInternet')
           .timeout(const Duration(seconds: 18));
-    } catch (_) { result = 'unknown'; }
+      if (const {'ok', 'dns', 'https', 'service', 'unknown'}.contains(response)) {
+        result = response!;
+      }
+    } catch (_) { }
     if (mounted) setState(() {
       checking = false;
       outcome = result;
@@ -51,11 +54,13 @@ class _TunnelInternetCheckState extends State<TunnelInternetCheck> {
       if (outcome != null) ExpansionTile(
         title: Text(switch (outcome) {
           'ok' => 'Сайт через VPN доступен',
+          'service' => 'Проверка временно недоступна',
           'dns' || 'https' => 'Сайт через VPN недоступен',
           _ => 'Маршрут через Flow не подтверждён',
         }),
         children: [ListTile(title: Text(switch (outcome) {
           'ok' => 'DNS и HTTPS · example.com ответил',
+          'service' => 'Сервис проверки ответил, но результат получить не удалось. Повторите позже.',
           'dns' => 'DNS · адрес не получен. HTTPS не проверялся.',
           'https' => 'DNS · адрес получен. HTTPS · проверка не прошла.',
           _ => 'Включите Flow и повторите проверку.',

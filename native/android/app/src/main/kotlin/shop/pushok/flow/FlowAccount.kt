@@ -80,6 +80,17 @@ internal class FlowAccountCoordinator private constructor(context: Context) {
         }
     }
 
+    /** Short local commits only: logout/account replacement cannot race the authority check. */
+    internal fun <T> withConnectionLease(lease: FlowShopConnectionLease, action: () -> T): T = synchronized(lock) {
+        requireConnectionLease(lease)
+        action()
+    }
+
+    internal fun <T> withShopLease(lease: FlowShopSessionLease, action: () -> T): T = synchronized(lock) {
+        requireShopLease(lease)
+        action()
+    }
+
     fun status(callback: (Map<String, Any?>) -> Unit) {
         io.execute {
             val selectedEpoch = synchronized(lock) { epoch }
