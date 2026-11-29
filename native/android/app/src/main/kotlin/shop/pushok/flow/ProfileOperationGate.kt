@@ -26,6 +26,9 @@ class ProfileOperationGate {
         }
     }
 
+    /** A late recovery/cleanup may act only for the exact normal operation it acquired. */
+    @Synchronized fun isOwner(token: Long): Boolean = owner == token && ownerStop == null
+
     /** Captured before network preflight/permission; a finished Stop still invalidates it. */
     @Synchronized fun captureIntent(): Long? =
         stopGeneration.takeIf { pendingStops.isEmpty() }

@@ -76,12 +76,39 @@ internal class ManagedServiceIdentity<T : Any> {
     @Synchronized fun matches(instance: T): Boolean = service === instance
 }
 
+/** Immutable local limits, shared by the sampler and its decision policy. Never remote input. */
+class ManagedRecoveryTiming(
+    val firstProbeDelayMs: Long = 20_000L,
+    val probeIntervalMs: Long = 30_000L,
+    val probeTimeoutMs: Long = 8_000L,
+    val failuresRequired: Int = 2,
+    val sampleSpacingMs: Long = 5_000L,
+    val switchCooldownMs: Long = 60_000L,
+    val decisionTtlMs: Long = 15_000L,
+    val networkSettlingMs: Long = 5_000L,
+) {
+    init {
+        require(firstProbeDelayMs in 5_000L..120_000L)
+        require(probeIntervalMs in 5_000L..300_000L)
+        require(probeTimeoutMs in 1_000L..30_000L && probeTimeoutMs < probeIntervalMs)
+        require(failuresRequired in 2..8)
+        require(sampleSpacingMs in 1_000L..60_000L && sampleSpacingMs <= probeIntervalMs)
+        require(switchCooldownMs in 30_000L..600_000L)
+        require(decisionTtlMs in 1_000L..60_000L && decisionTtlMs <= switchCooldownMs)
+        require(networkSettlingMs in 1_000L..30_000L && networkSettlingMs <= firstProbeDelayMs)
+    }
+}
+
 /**
  * Failover decisions contain local IDs and fixed states only. Configurations, URLs and
  * account tokens stay in the encrypted store/native adapter. No fallback leaves the
  * originating subscription, and one user connection intent tries each node at most once.
+ *
+ * The connection generation owns the whole operation. The separately observed physical
+ * network generation only fences evidence: changing networks must not revoke the right
+ * to compensate for this operation's own DOWN or renew its candidate/cooldown budget.
  */
-class ManagedFailoverPolicy {
+class ManagedFailoverPolicy(private val timing: ManagedRecoveryTiming = ManagedRecoveryTiming()) {
     class Sample(
         val profileId: String,
         val subscriptionId: String,
@@ -93,6 +120,8 @@ class ManagedFailoverPolicy {
         val physicalNetwork: Boolean,
         val probe: String,
         val guarded: Boolean,
+        val networkGeneration: Long,
+        val networkStableSinceMs: Long,
     )
 
     class Switch internal constructor(
@@ -100,8 +129,14 @@ class ManagedFailoverPolicy {
         val fromProfileId: String,
         val toProfileId: String,
         val subscriptionId: String,
-        internal val previousSwitchMs: Long?,
-    )
+        internal val networkGeneration: Long,
+        internal val subscriptionExpiresAtMs: Long,
+        internal val issuedElapsedMs: Long,
+        internal val deadlineElapsedMs: Long,
+    ) {
+        // Object identity is the one-shot ticket. No raw profile IDs enter diagnostics.
+        override fun toString(): String = "ManagedRecoverySwitch"
+    }
 
     private var generation = 0L
     private var profileId: String? = null
@@ -110,6 +145,10 @@ class ManagedFailoverPolicy {
     private var failures = 0
     private var lastSampleMs: Long? = null
     private var lastSwitchMs: Long? = null
+    private var networkGeneration: Long? = null
+    private var activeChange: Switch? = null
+    private var started = false
+    private var startRevoked = false
     @Volatile var status: String = "idle"
         private set
 
@@ -122,6 +161,10 @@ class ManagedFailoverPolicy {
         failures = 0
         lastSampleMs = null
         lastSwitchMs = null
+        networkGeneration = null
+        activeChange = null
+        started = false
+        startRevoked = false
         status = "checking"
         return generation
     }
@@ -132,6 +175,12 @@ class ManagedFailoverPolicy {
         subscriptionId = null
         attempted.clear()
         failures = 0
+        lastSampleMs = null
+        lastSwitchMs = null
+        networkGeneration = null
+        activeChange = null
+        started = false
+        startRevoked = false
         status = "idle"
     }
 
@@ -145,7 +194,41 @@ class ManagedFailoverPolicy {
             stop()
             return null
         }
-        if (status == "switching") return null
+        if (networkGeneration != sample.networkGeneration) {
+            networkGeneration = sample.networkGeneration
+            failures = 0
+            lastSampleMs = null
+        }
+        // Keep at most one queued decision, including an expired one waiting for IO.
+        // It will be explicitly deferred by that queued operation, not revived by a
+        // later decision with the same from/to IDs (the ABA case).
+        if (activeChange != null) {
+            if (!started) {
+                val invalid = !sample.authorized || sample.nowMs <= 0 ||
+                    sample.expiresAtMs <= sample.nowMs || !sample.physicalNetwork ||
+                    sample.probe !in setOf("dns", "https", "timeout") ||
+                    !canStart(activeChange!!, sample.elapsedMs, sample.networkGeneration)
+                if (invalid) {
+                    // Keep its queue slot until drain, but immediately return the unused
+                    // reserve. Fresh healthy/neutral/unknown evidence cannot authorize an
+                    // old pending DOWN; it must never revoke compensation after begin.
+                    startRevoked = true
+                    attempted.remove(activeChange!!.toProfileId)
+                    failures = 0
+                    lastSampleMs = sample.elapsedMs
+                }
+                status = when {
+                    !sample.authorized -> "authorization_required"
+                    sample.nowMs <= 0 || sample.expiresAtMs <= sample.nowMs -> "subscription_expired"
+                    !sample.physicalNetwork -> "waiting_network"
+                    sample.probe == "ok" -> "ready"
+                    sample.probe == "service" -> "probe_unavailable"
+                    startRevoked -> "checking"
+                    else -> "switching"
+                }
+            }
+            return null
+        }
         if (!sample.authorized) {
             failures = 0
             status = "authorization_required"
@@ -158,6 +241,7 @@ class ManagedFailoverPolicy {
         }
         if (!sample.physicalNetwork) {
             failures = 0
+            lastSampleMs = null
             status = "waiting_network"
             return null
         }
@@ -181,13 +265,23 @@ class ManagedFailoverPolicy {
             status = "checking"
             return null
         }
+        if (sample.networkGeneration <= 0 || sample.networkStableSinceMs < 0 ||
+            sample.elapsedMs < sample.networkStableSinceMs ||
+            sample.elapsedMs - sample.networkStableSinceMs < timing.networkSettlingMs) {
+            failures = 0
+            lastSampleMs = null
+            status = "checking"
+            return null
+        }
         val previous = lastSampleMs
-        if (previous != null && sample.elapsedMs - previous < 5_000L) return null
+        if (previous != null && (sample.elapsedMs < previous ||
+            sample.elapsedMs - previous < timing.sampleSpacingMs)) return null
         lastSampleMs = sample.elapsedMs
-        failures++
+        failures = minOf(failures + 1, timing.failuresRequired)
         status = "checking"
-        if (failures < 2) return null
-        if (lastSwitchMs?.let { sample.elapsedMs - it < 60_000L } == true) return null
+        if (failures < timing.failuresRequired) return null
+        if (lastSwitchMs?.let { sample.elapsedMs < it ||
+                sample.elapsedMs - it < timing.switchCooldownMs } == true) return null
         val next = sample.candidates.distinct().firstOrNull { it != profileId && it !in attempted }
         if (next == null) {
             status = "exhausted"
@@ -198,30 +292,60 @@ class ManagedFailoverPolicy {
             status = "guard_required"
             return null
         }
-        val previousSwitch = lastSwitchMs
+        if (sample.elapsedMs > Long.MAX_VALUE - timing.decisionTtlMs) return null
         attempted.add(next)
-        lastSwitchMs = sample.elapsedMs
         failures = 0
         status = "switching"
-        return Switch(generation, sample.profileId, next, sample.subscriptionId, previousSwitch)
+        return Switch(generation, sample.profileId, next, sample.subscriptionId,
+            sample.networkGeneration, sample.expiresAtMs, sample.elapsedMs, sample.elapsedMs + timing.decisionTtlMs)
+            .also { activeChange = it; started = false; startRevoked = false }
     }
 
-    @Synchronized fun accepts(change: Switch): Boolean =
-        current(change.generation) && profileId == change.fromProfileId &&
-            subscriptionId == change.subscriptionId && status == "switching"
+    /** Ownership survives evidence expiry after our own DOWN, but never Stop/new intent. */
+    @Synchronized fun owns(change: Switch): Boolean =
+        activeChange === change && !startRevoked && current(change.generation) &&
+            profileId == change.fromProfileId && subscriptionId == change.subscriptionId
+
+    /** Shared queue entry: a revoked pending ticket still needs its exact slot drained. */
+    @Synchronized fun discardIfInactive(change: Switch): Boolean {
+        if (owns(change)) return false
+        defer(change)
+        return true
+    }
+
+    @Synchronized fun canStart(change: Switch, elapsedMs: Long, observedNetworkGeneration: Long): Boolean =
+        owns(change) && !started && elapsedMs >= change.issuedElapsedMs &&
+            elapsedMs < change.deadlineElapsedMs && observedNetworkGeneration > 0 &&
+            observedNetworkGeneration == change.networkGeneration &&
+            networkGeneration == change.networkGeneration
+
+    /** Called exactly once, immediately before the coordinator's first destructive effect. */
+    @Synchronized fun begin(change: Switch, elapsedMs: Long, observedNetworkGeneration: Long): Boolean {
+        if (!canStart(change, elapsedMs, observedNetworkGeneration)) return false
+        started = true
+        lastSwitchMs = elapsedMs
+        status = "switching"
+        return true
+    }
 
     /** Local contention/preflight refusal did not attempt this node or consume its cooldown. */
     @Synchronized fun defer(change: Switch) {
-        if (!accepts(change)) return
+        // A revoked pending ticket still owns its queue slot, never the tunnel. Its late
+        // drain must release only that exact slot, preserving a fresher public diagnosis.
+        if (activeChange !== change || !current(change.generation) || started) return
         attempted.remove(change.toProfileId)
-        lastSwitchMs = change.previousSwitchMs
+        activeChange = null
         failures = 0
-        status = "checking"
+        if (!startRevoked) status = "checking"
+        startRevoked = false
     }
 
     @Synchronized fun complete(change: Switch, success: Boolean) {
-        if (!accepts(change)) return
+        if (!owns(change) || !started) return
         if (success) profileId = change.toProfileId
+        activeChange = null
+        started = false
+        startRevoked = false
         status = if (success) "checking" else "unavailable"
     }
 }
