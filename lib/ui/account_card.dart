@@ -86,6 +86,7 @@ class PushokAccountCardState extends State<PushokAccountCard> with WidgetsBindin
     _shopPendingPoll?.cancel();
     _shopAutomaticCooldown?.cancel();
     _shopRateLimitCooldown?.cancel();
+    if (widget.subscriptions == null) _shop.cancelStatusReads();
     _connectRequested = false;
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();

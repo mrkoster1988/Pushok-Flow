@@ -369,7 +369,8 @@ void main() {
     var reads = 0;
     messenger.setMockMethodCallHandler(channel, (call) async {
       expect(call.method, 'status');
-      return ++reads == 1 ? pending.future : _status();
+      if (++reads == 1) return await pending.future;
+      return _status();
     });
     addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
     final bridge = FlowSubscriptions(isAndroid: true);
@@ -409,5 +410,39 @@ void main() {
     pending.complete(_status());
     expect((await imported).subscriptions.single.id, _id);
     expect(finished, isTrue);
+  });
+
+  testWidgets('Cancelling an owned status wait releases its deadline and preserves mutations', (tester) async {
+    const channel = MethodChannel('shop.pushok.flow/subscriptions');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final statusReply = Completer<Object?>();
+    final importReply = Completer<Object?>();
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'status') return await statusReply.future;
+      if (call.method == 'importSubscription') return await importReply.future;
+      throw MissingPluginException(call.method);
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final bridge = FlowSubscriptions(isAndroid: true);
+    Object? readOutcome;
+    final read = bridge.status().then<void>((value) { readOutcome = value; },
+      onError: (Object error) { readOutcome = error; });
+    var imported = false;
+    final importing = bridge.importSubscription(
+      'https://example.invalid/sub/SYNTHETIC_TOKEN', 'Подписка')
+      .then((value) { imported = true; return value; });
+    await tester.pump();
+    bridge.cancelStatusReads();
+    await read;
+    expect(readOutcome, isA<PlatformException>().having((e) => e.code,
+      'code', 'SUBSCRIPTION_INTERRUPTED'));
+    expect(imported, isFalse);
+    statusReply.completeError(PlatformException(code: 'PRIVATE_LATE_FAILURE'));
+    importReply.complete(_status());
+    expect((await importing).subscriptions.single.id, _id);
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    // Finish without advancing the fake clock: disposal must cancel the timer.
+    expect(imported, isTrue);
   });
 }
