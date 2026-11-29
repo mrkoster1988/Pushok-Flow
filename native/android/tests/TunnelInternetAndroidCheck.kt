@@ -14,6 +14,11 @@ import java.net.Socket
 import java.net.SocketAddress
 import java.net.SocketTimeoutException
 import java.util.Collections
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import javax.net.SocketFactory
 
 private fun numeric(address: String) = InetAddress.getByName(address)
@@ -85,5 +90,84 @@ fun main() {
             check(sockets.attempts.isEmpty())
         }
     }
-    println("Android API 24–36 VPN ownership, unreachable defaults, exclusions and route-change checks passed")
+    deliveryChecks(ipv4)
+    overlappingRequestChecks(ipv4)
+    println("Android API 24–36 VPN ownership, route guards, delayed Internet delivery and bounded callers passed")
+}
+
+private fun deliveryChecks(address: InetAddress) {
+    for (sdk in listOf(24, 28, 29, 32, 33, 36)) {
+        Build.VERSION.SDK_INT = sdk
+        for (change in listOf("network", "routes", "transport", "owner", "lost", "guard", "guard-error")) {
+            if (change == "owner" && sdk < 29) continue
+            val sockets = ProbeSockets()
+            val owned = AtomicBoolean(true)
+            val throws = AtomicBoolean(false)
+            val network = Network(sockets) { host -> check(host == "example.com"); listOf(address) }
+            val manager = ConnectivityManager(network,
+                LinkProperties("tun0", listOf(fixtureRoute("0.0.0.0/0"))))
+            val observation = TunnelInternet.observe(Context(manager)) {
+                check(!throws.get())
+                owned.get()
+            }
+            check(observation.currentResult() == "https")
+            check(sockets.attempts == listOf(address))
+            when (change) {
+                "network" -> manager.activeNetwork = Network(sockets) { listOf(address) }
+                "routes" -> manager.properties = LinkProperties("tun0", emptyList())
+                "transport" -> manager.capabilities = NetworkCapabilities(vpn = false)
+                "owner" -> manager.capabilities = NetworkCapabilities(ownerUid = 999)
+                "lost" -> manager.activeNetwork = null
+                "guard" -> owned.set(false)
+                "guard-error" -> throws.set(true)
+            }
+            check(observation.currentResult() == "unknown") { "API $sdk delivered a stale $change result" }
+            check(sockets.attempts == listOf(address)) { "Delivery unexpectedly started another probe" }
+        }
+    }
+}
+
+private fun overlappingRequestChecks(address: InetAddress) {
+    val entered = CountDownLatch(1)
+    val release = CountDownLatch(1)
+    val resolverExited = CountDownLatch(1)
+    val firstReturned = CountDownLatch(1)
+    val first = AtomicReference<TunnelInternetObservation>()
+    val owned = AtomicBoolean(true)
+    val resolutions = AtomicInteger()
+    val replies = AtomicInteger()
+    val sockets = ProbeSockets()
+    val context = Context(ConnectivityManager(Network(sockets) {
+        resolutions.incrementAndGet()
+        entered.countDown()
+        try {
+            while (true) try {
+                check(release.await(5, TimeUnit.SECONDS))
+                break
+            } catch (_: InterruptedException) { }
+            listOf(address)
+        } finally { resolverExited.countDown() }
+    }, LinkProperties("tun0", listOf(fixtureRoute("0.0.0.0/0")))))
+    TunnelInternet.submit(context, owned::get) { first.set(it); firstReturned.countDown() }
+    try {
+        check(entered.await(2, TimeUnit.SECONDS))
+        // Every overlapping caller returns immediately, without queueing DNS or
+        // spawning a waiting thread. Even another Activity uses the same admission.
+        repeat(100) {
+            val response = AtomicReference<TunnelInternetObservation>()
+            TunnelInternet.submit(context, { error("Rejected work must not run") }) {
+                replies.incrementAndGet()
+                response.set(it)
+            }
+            check(checkNotNull(response.get()).currentResult() == "unknown")
+        }
+        check(resolutions.get() == 1 && replies.get() == 100)
+        owned.set(false)
+        check(firstReturned.await(2, TimeUnit.SECONDS)) { "A stale caller waited for uninterruptible DNS" }
+        check(first.get().currentResult() == "unknown")
+        check(sockets.attempts.isEmpty())
+    } finally {
+        release.countDown()
+        check(resolverExited.await(2, TimeUnit.SECONDS))
+    }
 }

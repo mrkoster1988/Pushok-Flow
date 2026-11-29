@@ -552,6 +552,62 @@ private fun authenticatedCachedFeedMigratesAndKeepsAccountOwnership() {
     }
 }
 
+private fun statusReadsAreBoundedWithoutCancellingMutations() {
+    Fixture().use { f ->
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        executor("reads").execute {
+            entered.countDown()
+            check(release.await(5, TimeUnit.SECONDS))
+        }
+        try {
+            check(entered.await(2, TimeUnit.SECONDS))
+            val first = f.start("status")
+            check(first.completions == 0)
+            repeat(100) {
+                val rejected = f.start("status")
+                check(rejected.completions == 1 && rejected.code == "SUBSCRIPTION_STATE_UNAVAILABLE")
+            }
+            // The read-only admission does not reject, cancel or move a settings
+            // mutation already using the original serial executor.
+            val mutation = f.start("setAutomaticUpdates", mapOf("enabled" to false))
+            check(mutation.completions == 0)
+            check(f.activity.preferences.getBoolean("enabled", true))
+            release.countDown()
+            drainUntil { first.completions == 1 && mutation.completions == 1 }
+            first.status()
+            check(mutation.status()["automaticUpdatesEnabled"] == false)
+            check(!f.activity.preferences.getBoolean("enabled", true))
+            check(f.status()["automaticUpdatesEnabled"] == false)
+        } finally { release.countDown() }
+    }
+
+    Fixture().use { original ->
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        executor("reads").execute {
+            entered.countDown()
+            check(release.await(5, TimeUnit.SECONDS))
+        }
+        try {
+            check(entered.await(2, TimeUnit.SECONDS))
+            val first = original.start("status")
+            original.bridge.dispose()
+            check(first.completions == 1 && first.code == "SUBSCRIPTION_INTERRUPTED")
+            Fixture().use { replacement ->
+                // Destroying the original Activity completes its result, but
+                // cannot free the admission of a native task still in the queue.
+                val blocked = replacement.start("status")
+                check(blocked.completions == 1 && blocked.code == "SUBSCRIPTION_STATE_UNAVAILABLE")
+                release.countDown()
+                executor("reads").submit {}.get(3, TimeUnit.SECONDS)
+                replacement.status()
+                check(first.completions == 1)
+            }
+        } finally { release.countDown() }
+    }
+}
+
 fun main() {
     try {
         connectPreflightUpdatesOrUsesOnlyAnUnexpiredNetworkCache()
@@ -564,7 +620,8 @@ fun main() {
         interruptionBetweenProvidersStopsFurtherTraffic()
         cancellationDominatesABlockedProviderFailure()
         mixedImportsAndRefreshesReportSkippedProfilesWithoutPartialFailures()
-        println("Actual subscription coordinator checks passed: 10 regression groups")
+        statusReadsAreBoundedWithoutCancellingMutations()
+        println("Actual subscription coordinator checks passed: 11 regression groups")
     } finally {
         for (name in listOf("network", "reads")) {
             executor(name).shutdownNow()

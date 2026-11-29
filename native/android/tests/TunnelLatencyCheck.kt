@@ -142,7 +142,7 @@ private fun generationAndDeliveryChecks() {
     unavailable(delivery.currentResult())
     unavailable(TunnelLatencyObservation(valid) { throw IOException("PRIVATE_STATE") }.currentResult())
 
-    val lifecycle = TunnelLatencyLifecycle()
+    val lifecycle = TunnelDiagnosticLifecycle()
     check(lifecycle.capture() == null)
     lifecycle.resume()
     val ticket = checkNotNull(lifecycle.capture())
@@ -154,7 +154,7 @@ private fun generationAndDeliveryChecks() {
     lifecycle.destroy()
     lifecycle.resume()
     check(lifecycle.capture() == null && !lifecycle.isCurrent(fresh))
-    val replacement = TunnelLatencyLifecycle().apply { resume() }
+    val replacement = TunnelDiagnosticLifecycle().apply { resume() }
     check(!replacement.isCurrent(ticket))
 
     val gate = ProfileOperationGate()
@@ -213,7 +213,7 @@ private fun cancellationChecks() {
         val owned = AtomicBoolean(true)
         val gate = ProfileOperationGate()
         val operation = checkNotNull(gate.captureObservation())
-        val lifecycle = TunnelLatencyLifecycle().apply { resume() }
+        val lifecycle = TunnelDiagnosticLifecycle().apply { resume() }
         val ticket = checkNotNull(lifecycle.capture())
         val entered = CountDownLatch(1)
         val closed = CountDownLatch(1)

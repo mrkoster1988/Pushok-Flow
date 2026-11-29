@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pushok_flow/platform/subscriptions.dart';
@@ -358,5 +360,89 @@ void main() {
     await bridge.setAutomaticUpdates(false);
     expect(calls.last.arguments, {'enabled': false});
     expect(calls.any((call) => call.method.contains('connect')), isFalse);
+  });
+
+  testWidgets('A stalled read-only status has a bounded failure and ignores late native data', (tester) async {
+    const channel = MethodChannel('shop.pushok.flow/subscriptions');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final pending = Completer<Object?>();
+    var reads = 0;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      expect(call.method, 'status');
+      if (++reads == 1) return await pending.future;
+      return _status();
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final bridge = FlowSubscriptions(isAndroid: true);
+    Object? result;
+    final read = bridge.status().then<void>((value) { result = value; },
+      onError: (Object error) { result = error; });
+    await tester.pump(const Duration(seconds: 4));
+    expect(result, isNull);
+    await tester.pump(const Duration(seconds: 1));
+    await read;
+    expect(result, isA<PlatformException>().having((e) => e.code,
+      'code', 'SUBSCRIPTION_STATE_UNAVAILABLE'));
+    pending.completeError(PlatformException(code: 'PRIVATE_OLD_ERROR',
+      message: 'PRIVATE_LATE_DETAILS'));
+    await tester.pump();
+    expect(result, isA<PlatformException>().having((e) => e.code,
+      'code', 'SUBSCRIPTION_STATE_UNAVAILABLE'));
+    expect((await bridge.status()).subscriptions.single.id, _id);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Read deadline never times out an in-flight subscription mutation', (tester) async {
+    const channel = MethodChannel('shop.pushok.flow/subscriptions');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final pending = Completer<Object?>();
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      expect(call.method, 'importSubscription');
+      return pending.future;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    var finished = false;
+    final imported = FlowSubscriptions(isAndroid: true)
+        .importSubscription('https://example.invalid/sub/SYNTHETIC_TOKEN', 'Подписка')
+        .then((value) { finished = true; return value; });
+    await tester.pump(const Duration(seconds: 8));
+    expect(finished, isFalse, reason: 'Native mutation still owns its eventual commit.');
+    pending.complete(_status());
+    expect((await imported).subscriptions.single.id, _id);
+    expect(finished, isTrue);
+  });
+
+  testWidgets('Cancelling an owned status wait releases its deadline and preserves mutations', (tester) async {
+    const channel = MethodChannel('shop.pushok.flow/subscriptions');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final statusReply = Completer<Object?>();
+    final importReply = Completer<Object?>();
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'status') return await statusReply.future;
+      if (call.method == 'importSubscription') return await importReply.future;
+      throw MissingPluginException(call.method);
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final bridge = FlowSubscriptions(isAndroid: true);
+    Object? readOutcome;
+    final read = bridge.status().then<void>((value) { readOutcome = value; },
+      onError: (Object error) { readOutcome = error; });
+    var imported = false;
+    final importing = bridge.importSubscription(
+      'https://example.invalid/sub/SYNTHETIC_TOKEN', 'Подписка')
+      .then((value) { imported = true; return value; });
+    await tester.pump();
+    bridge.cancelStatusReads();
+    await read;
+    expect(readOutcome, isA<PlatformException>().having((e) => e.code,
+      'code', 'SUBSCRIPTION_INTERRUPTED'));
+    expect(imported, isFalse);
+    statusReply.completeError(PlatformException(code: 'PRIVATE_LATE_FAILURE'));
+    importReply.complete(_status());
+    expect((await importing).subscriptions.single.id, _id);
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    // Finish without advancing the fake clock: disposal must cancel the timer.
+    expect(imported, isTrue);
   });
 }

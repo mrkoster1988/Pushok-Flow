@@ -36,14 +36,22 @@ kotlinc native/android/app/src/main/kotlin/shop/pushok/flow/BoundedNetworkCall.k
   native/android/app/src/main/kotlin/shop/pushok/flow/TunnelInternetPolicy.kt \
   native/android/app/src/main/kotlin/shop/pushok/flow/TunnelInternetProbe.kt \
   native/android/app/src/main/kotlin/shop/pushok/flow/OwnedTunnelNetwork.kt \
+  native/android/app/src/main/kotlin/shop/pushok/flow/TunnelInternetObservation.kt \
   native/android/app/src/main/kotlin/shop/pushok/flow/TunnelInternet.kt \
   native/android/tests/tunnel_internet_stubs/*.kt native/android/tests/TunnelInternetAndroidCheck.kt \
   -include-runtime -d "$out/tunnel-internet-android-tests.jar"
 java -jar "$out/tunnel-internet-android-tests.jar"
+kotlinc native/android/app/src/main/kotlin/shop/pushok/flow/TunnelInternetObservation.kt \
+  native/android/app/src/main/kotlin/shop/pushok/flow/TunnelDiagnosticLifecycle.kt \
+  native/android/app/src/main/kotlin/shop/pushok/flow/ProfileOperationGate.kt \
+  native/android/tests/TunnelInternetObservationCheck.kt \
+  -include-runtime -d "$out/tunnel-internet-observation-tests.jar"
+java -jar "$out/tunnel-internet-observation-tests.jar"
 kotlinc native/android/app/src/main/kotlin/shop/pushok/flow/BoundedNetworkCall.kt \
   native/android/app/src/main/kotlin/shop/pushok/flow/TunnelInternetPolicy.kt \
   native/android/app/src/main/kotlin/shop/pushok/flow/TunnelLatencyProbe.kt \
   native/android/app/src/main/kotlin/shop/pushok/flow/TunnelLatencyObservation.kt \
+  native/android/app/src/main/kotlin/shop/pushok/flow/TunnelDiagnosticLifecycle.kt \
   native/android/app/src/main/kotlin/shop/pushok/flow/ProfileOperationGate.kt \
   native/android/tests/TunnelLatencyCheck.kt -include-runtime -d "$out/tunnel-latency-tests.jar"
 java -jar "$out/tunnel-latency-tests.jar"

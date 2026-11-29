@@ -41,8 +41,9 @@ class PushokAccountCardState extends State<PushokAccountCard> with WidgetsBindin
   String? _shopError;
   int _shopEpoch = 0;
   String? _shopAccountId;
-  DateTime? _shopLastAttempt;
-  DateTime? _shopRateLimitUntil;
+  Timer? _shopAutomaticCooldown;
+  Timer? _shopRateLimitCooldown;
+  int _connectionIntentGeneration = 0;
   bool _connectRequested = false;
   bool _allowGuest = false;
   bool _guest = false;
@@ -79,9 +80,13 @@ class PushokAccountCardState extends State<PushokAccountCard> with WidgetsBindin
   void dispose() {
     _epoch++;
     _shopEpoch++;
+    _connectionIntentGeneration++;
     _poll?.cancel();
     _viewTimer?.cancel();
     _shopPendingPoll?.cancel();
+    _shopAutomaticCooldown?.cancel();
+    _shopRateLimitCooldown?.cancel();
+    if (widget.subscriptions == null) _shop.cancelStatusReads();
     _connectRequested = false;
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
@@ -105,11 +110,16 @@ class PushokAccountCardState extends State<PushokAccountCard> with WidgetsBindin
   bool get hasActiveAccount => _status?.state == FlowAccountState.connected &&
       _status?.profile != null && !_expired && _clearingAccount == null;
 
+  /// Parent continuations use this public counter, never account secrets, to
+  /// reject a ready callback after a newer power request or local logout.
+  int get connectionIntentGeneration => _connectionIntentGeneration;
+
   /// Called by the large power button when the selected profile belongs to
   /// Shop or no profile is installed. The login request is user-initiated;
   /// returning from Telegram continues the same short-lived connection intent.
   void requestConnection({bool allowGuest = false}) {
     if (!mounted || !_foreground || !widget.isAndroid || _clearingAccount != null) return;
+    _connectionIntentGeneration++;
     _allowGuest = allowGuest;
     _connectRequested = true;
     if (_status == null) {
@@ -256,14 +266,15 @@ class PushokAccountCardState extends State<PushokAccountCard> with WidgetsBindin
         final accountId = status.state == FlowAccountState.connected
             ? status.profile?.id : null;
         if (_shopAccountId != accountId) {
+          _connectionIntentGeneration++;
           _shopAccountId = accountId;
           if (accountId != null) _guest = false;
           _shopEpoch++;
           _shopBusy = false;
           _shopSyncState = 'idle';
           _shopError = null;
-          _shopLastAttempt = null;
-          _shopRateLimitUntil = null;
+          _shopAutomaticCooldown?.cancel();
+          _shopRateLimitCooldown?.cancel();
           _shopPendingPoll?.cancel();
         }
         // Keep identity/code hidden until native code confirms a durable local
@@ -379,21 +390,19 @@ class PushokAccountCardState extends State<PushokAccountCard> with WidgetsBindin
         _busy || _shopBusy || _clearingAccount != null ||
         (!_guest && !hasActiveAccount)) return;
     final accountId = _status?.profile?.id;
-    final now = widget.now?.call() ?? DateTime.now();
-    if (_shopRateLimitUntil != null && now.isBefore(_shopRateLimitUntil!)) {
+    if (_shopRateLimitCooldown?.isActive ?? false) {
       if (!automatic) {
         setState(() => _shopError = 'Shop ограничил частоту запросов. '
           'Повторим проверку позже без повторного входа.');
       }
-      _scheduleShopRateLimitRetry();
       return;
     }
-    // Pending retries are paced by the 45-second timer, not wall-clock DateTime.
-    // This also remains correct when app timers use a monotonic/fake clock.
+    // Pending retries have their own timer. Ordinary automatic sync uses an
+    // elapsed-time gate too, so changing the clock cannot stretch or bypass it.
     if (automatic && !_connectRequested && _shopSyncState != 'pending' &&
-        _shopLastAttempt != null &&
-        now.difference(_shopLastAttempt!) < const Duration(minutes: 5)) return;
-    _shopLastAttempt = now;
+        (_shopAutomaticCooldown?.isActive ?? false)) return;
+    _shopAutomaticCooldown?.cancel();
+    _shopAutomaticCooldown = Timer(const Duration(minutes: 5), () {});
     _shopPendingPoll?.cancel();
     final epoch = ++_shopEpoch;
     setState(() {
@@ -406,7 +415,7 @@ class PushokAccountCardState extends State<PushokAccountCard> with WidgetsBindin
           _status?.profile?.id != accountId) return;
       setState(() {
         _shopSyncState = status.shopSyncState;
-        _shopRateLimitUntil = null;
+        _shopRateLimitCooldown?.cancel();
       });
       if (status.shopSyncState == 'active') {
         if (_connectRequested) {
@@ -423,7 +432,7 @@ class PushokAccountCardState extends State<PushokAccountCard> with WidgetsBindin
         setState(() {
           _shopError = subscriptionErrorMessage(error);
           if (error is PlatformException && error.code == 'SHOP_RATE_LIMITED') {
-            _shopRateLimitUntil = now.add(const Duration(seconds: 70));
+            _startShopRateLimitCooldown();
           } else {
             _connectRequested = false;
           }
@@ -432,20 +441,28 @@ class PushokAccountCardState extends State<PushokAccountCard> with WidgetsBindin
     } finally {
       if (mounted && epoch == _shopEpoch) {
         setState(() => _shopBusy = false);
-        if (_shopRateLimitUntil != null) _scheduleShopRateLimitRetry();
-        else _schedulePendingShopPoll();
+        if (!(_shopRateLimitCooldown?.isActive ?? false)) _schedulePendingShopPoll();
       }
     }
   }
 
-  void _scheduleShopRateLimitRetry() {
+  void _startShopRateLimitCooldown() {
     _shopPendingPoll?.cancel();
-    final due = _shopRateLimitUntil;
-    if (due == null || (!_shopAutoSync && !_connectRequested) ||
-        (!hasActiveAccount && !_guest) || !_foreground || _shopBusy) return;
-    final delay = due.difference(widget.now?.call() ?? DateTime.now());
-    _shopPendingPoll = Timer(delay.isNegative ? Duration.zero : delay,
-      () => unawaited(_syncShop(automatic: true)));
+    _shopRateLimitCooldown?.cancel();
+    // A rate-limit response has its own retry delay; the ordinary five-minute
+    // auto-sync interval must not swallow that scheduled retry.
+    _shopAutomaticCooldown?.cancel();
+    // Timer deadlines are elapsed-time gates. Wall-clock changes may affect
+    // absolute account expiry, but must neither bypass nor extend a cooldown.
+    // Keep this gate across pause/resume; its callback never sends in background.
+    final accountId = _status?.profile?.id;
+    _shopRateLimitCooldown = Timer(const Duration(seconds: 70), () {
+      if (!mounted || !_foreground || accountId != _status?.profile?.id ||
+          (!_shopAutoSync && !_connectRequested) ||
+          (!hasActiveAccount && !_guest) || _shopBusy || _busy ||
+          _clearingAccount != null) return;
+      unawaited(_syncShop(automatic: true));
+    });
   }
 
   Future<void> _unlinkShop() async {
@@ -479,7 +496,8 @@ class PushokAccountCardState extends State<PushokAccountCard> with WidgetsBindin
         setState(() {
           _shopSyncState = result.shopSyncState;
           _shopAutoSync = result.shopAutoSyncEnabled;
-          _shopLastAttempt = null;
+          _shopAutomaticCooldown?.cancel();
+          _shopRateLimitCooldown?.cancel();
         });
         widget.onShopSynced?.call();
       }
@@ -576,6 +594,10 @@ class PushokAccountCardState extends State<PushokAccountCard> with WidgetsBindin
   Future<void> _clearAccount(_LocalAccountClear clearing, {String? userCode}) async {
     final cancelCode = userCode ?? _cancellingUserCode;
     if (clearing == _LocalAccountClear.cancelLogin && cancelCode == null) return;
+    _connectionIntentGeneration++;
+    _shopAutomaticCooldown?.cancel();
+    _shopRateLimitCooldown?.cancel();
+    _shopPendingPoll?.cancel();
     _connectRequested = false;
     await _run(switch (clearing) {
       _LocalAccountClear.logout => _account.logout,
@@ -686,6 +708,7 @@ class PushokAccountCardState extends State<PushokAccountCard> with WidgetsBindin
         TextButton.icon(
           key: const Key('home_guest_without_telegram'),
           onPressed: enabled && !_shopBusy ? () {
+            _connectionIntentGeneration++;
             setState(() { _guest = true; _connectRequested = true; });
             unawaited(_syncShop());
           } : null,

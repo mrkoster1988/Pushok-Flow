@@ -12,6 +12,7 @@ import io.flutter.plugin.common.MethodChannel
 import java.lang.ref.WeakReference
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -50,6 +51,9 @@ class ProfileSubscriptions(
     companion object {
         private val network = Executors.newSingleThreadExecutor()
         private val reads = Executors.newSingleThreadExecutor()
+        // A Dart read deadline does not cancel queued/running native work. Keep
+        // one snapshot admitted across Activity instances until that work ends.
+        private val statusReadPending = AtomicBoolean(false)
         private val busy = AtomicBoolean(false)
         private var pendingDraft: SubscriptionLinks.Draft? = null
         private var pendingAt = 0L
@@ -415,15 +419,26 @@ class ProfileSubscriptions(
 
     private fun status(result: MethodChannel.Result) {
         if (disposed.get()) { failure(result, "SUBSCRIPTION_INTERRUPTED"); return }
+        if (!statusReadPending.compareAndSet(false, true)) {
+            failure(result, "SUBSCRIPTION_STATE_UNAVAILABLE")
+            return
+        }
         pendingResults.add(result)
-        reads.execute {
-            val snapshot = try { snapshot() } catch (_: Exception) { null }
-            main.post {
-                if (pendingResults.remove(result)) {
-                    if (snapshot != null) result.success(snapshot)
-                    else failure(result, "SUBSCRIPTION_STATE_UNAVAILABLE")
+        try {
+            reads.execute {
+                val snapshot = try { if (disposed.get()) null else snapshot() }
+                    catch (_: Exception) { null }
+                    finally { statusReadPending.set(false) }
+                main.post {
+                    if (pendingResults.remove(result)) {
+                        if (snapshot != null) result.success(snapshot)
+                        else failure(result, "SUBSCRIPTION_STATE_UNAVAILABLE")
+                    }
                 }
             }
+        } catch (_: RejectedExecutionException) {
+            statusReadPending.set(false)
+            if (pendingResults.remove(result)) failure(result, "SUBSCRIPTION_STATE_UNAVAILABLE")
         }
     }
 

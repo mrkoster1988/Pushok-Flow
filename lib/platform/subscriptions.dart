@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 
 import 'wireguard_profiles.dart';
@@ -216,6 +218,7 @@ class FlowSubscriptions {
   static const hubUsername = '@pushok_app';
   static const _channel = MethodChannel('shop.pushok.flow/subscriptions');
   final bool isAndroid;
+  final _statusReads = <Completer<SubscriptionStatus>, Timer>{};
 
   void listenForPendingLinks(void Function() listener) {
     if (!isAndroid) return;
@@ -225,7 +228,19 @@ class FlowSubscriptions {
   }
 
   void dispose() {
+    cancelStatusReads();
     if (isAndroid) _channel.setMethodCallHandler(null);
+  }
+
+  /// A screen may cancel its own read wait without touching native mutations
+  /// or another bridge's pending-link listener on the shared method channel.
+  void cancelStatusReads() {
+    final pending = Map.of(_statusReads);
+    _statusReads.clear();
+    for (final entry in pending.entries) {
+      entry.value.cancel();
+      entry.key.completeError(PlatformException(code: 'SUBSCRIPTION_INTERRUPTED'));
+    }
   }
 
   Future<SubscriptionStatus> _status(String method, [Object? arguments]) async {
@@ -234,7 +249,24 @@ class FlowSubscriptions {
       await _channel.invokeMethod<Object?>(method, arguments));
   }
 
-  Future<SubscriptionStatus> status() => _status('status');
+  // Only a read-only snapshot has a Dart deadline. Native imports, refreshes
+  // and deletions own their completion and must not be reported as cancelled
+  // while they may still commit their result.
+  Future<SubscriptionStatus> status() {
+    final result = Completer<SubscriptionStatus>();
+    _statusReads[result] = Timer(const Duration(seconds: 5), () {
+      _statusReads.remove(result);
+      result.completeError(PlatformException(code: 'SUBSCRIPTION_STATE_UNAVAILABLE'));
+    });
+    unawaited(_status('status').then<void>((value) {
+      _statusReads.remove(result)?.cancel();
+      if (!result.isCompleted) result.complete(value);
+    }, onError: (Object error, StackTrace stack) {
+      _statusReads.remove(result)?.cancel();
+      if (!result.isCompleted) result.completeError(error, stack);
+    }));
+    return result.future;
+  }
   Future<String> telegramProxyState() async =>
       await _channel.invokeMethod<String>('telegramProxyState') ?? 'ready';
 
