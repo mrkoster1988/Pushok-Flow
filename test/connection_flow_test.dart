@@ -6,6 +6,7 @@ import 'flow_navigation_helper.dart';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:pushok_flow/main.dart';
+import 'package:pushok_flow/ui/account_card.dart';
 import 'package:pushok_flow/ui/wireguard_profile_editor.dart';
 import 'package:pushok_flow/ui/tunnel_diagnostics_card.dart';
 
@@ -78,6 +79,8 @@ class _AndroidBridge {
     'activeProfileId': activeProfileId,
   };
   Completer<Object?>? catalogGate;
+  final catalogReplies = <Object?>[];
+  Completer<Object?>? subscriptionsStatusGate;
   Object? loadError;
   Object? mutationError;
   bool connected = false;
@@ -116,6 +119,7 @@ class _AndroidBridge {
     calls.add(call);
     switch (call.method) {
       case 'status':
+        if (subscriptionsStatusGate != null) return await subscriptionsStatusGate!.future;
         return {'subscriptions': <Object?>[], 'automaticUpdatesEnabled': true};
       case 'takePendingLink':
         return null;
@@ -141,6 +145,7 @@ class _AndroidBridge {
         if (failProfileExists) throw PlatformException(code: 'PROFILE_LOAD_FAILED',
             message: 'PRIVATE_CATALOG_DETAILS');
         if (catalogGate != null) return await catalogGate!.future;
+        if (catalogReplies.isNotEmpty) return catalogReplies.removeAt(0);
         return catalog;
       case 'loadWireGuardProfile':
         if (loadError != null) throw loadError!;
@@ -351,6 +356,109 @@ void main() {
       expect(bridge.named('connectWireGuard'), hasLength(1));
       expect(bridge.named('loadWireGuardProfile'), hasLength(1));
       expect(bridge.named('selectWireGuardProfile'), isEmpty);
+    });
+  });
+
+  testWidgets('Shop readiness reads a newly imported managed profile before connecting', (tester) async {
+    await _withApp(tester, () async {
+      // Import has committed natively, but the previous Dart catalog was empty.
+      bridge.savedProfile = _profile;
+      bridge.profiles[_firstProfileId]!['subscriptionId'] = '33333333-3333-4333-8333-333333333333';
+      bridge.profiles[_firstProfileId]!['subscriptionName'] = 'Моё подключение';
+      tester.widget<PushokAccountCard>(find.byType(PushokAccountCard)).onReadyToConnect!();
+      await tester.pumpAndSettle();
+      expect(bridge.named('connectWireGuard'), hasLength(1));
+      expect(bridge.named('connectWireGuard').single.arguments,
+        {'expectedProfileId': _firstProfileId});
+      expect(bridge.named('loadWireGuardProfile'), isEmpty);
+    });
+  });
+
+  testWidgets('A waiting Shop ready callback cannot reconnect after a newer Connect and Stop', (tester) async {
+    bridge.savedProfile = _profile;
+    await _withApp(tester, () async {
+      final pending = Completer<Object?>();
+      bridge.subscriptionsStatusGate = pending;
+      tester.widget<PushokAccountCard>(find.byType(PushokAccountCard)).onReadyToConnect!();
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('pushok_connect_button')));
+      await tester.pumpAndSettle();
+      expect(bridge.connected, isTrue);
+      await tester.tap(find.byKey(const Key('pushok_connect_button')));
+      await tester.pumpAndSettle();
+      expect(bridge.connected, isFalse);
+      bridge.subscriptionsStatusGate = null;
+      pending.complete({'subscriptions': <Object?>[], 'automaticUpdatesEnabled': true});
+      await tester.pumpAndSettle();
+      expect(bridge.named('connectWireGuard'), hasLength(1));
+      expect(bridge.named('disconnectWireGuard'), hasLength(1));
+      expect(bridge.connected, isFalse);
+    });
+  });
+
+  testWidgets('Shop readiness from before app switching never starts on resume', (tester) async {
+    bridge.savedProfile = _profile;
+    await _withApp(tester, () async {
+      final pending = Completer<Object?>();
+      bridge.subscriptionsStatusGate = pending;
+      tester.widget<PushokAccountCard>(find.byType(PushokAccountCard)).onReadyToConnect!();
+      await tester.pump();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pump();
+      bridge.subscriptionsStatusGate = null;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      pending.complete({'subscriptions': <Object?>[], 'automaticUpdatesEnabled': true});
+      await tester.pumpAndSettle();
+      expect(bridge.named('connectWireGuard'), isEmpty);
+      // Cancelling the old continuation never disables a new explicit request.
+      await tester.tap(find.byKey(const Key('pushok_connect_button')));
+      await tester.pumpAndSettle();
+      expect(bridge.named('connectWireGuard'), hasLength(1));
+    });
+  });
+
+  testWidgets('Leaving Home and selecting another profile invalidates waiting Shop readiness', (tester) async {
+    bridge.savedProfile = _profile;
+    bridge.profiles[_secondProfileId] = {'name': 'Запасной', 'config': _profile};
+    await _withApp(tester, () async {
+      final pending = Completer<Object?>();
+      bridge.subscriptionsStatusGate = pending;
+      tester.widget<PushokAccountCard>(find.byType(PushokAccountCard)).onReadyToConnect!();
+      await tester.pump();
+      // The existing status request stays pending while the user changes intent.
+      await flowNavigate(tester, 'Серверы');
+      await tester.pump();
+      await tester.pump();
+      final select = find.byKey(const Key('select_wireguard_profile_$_secondProfileId'));
+      await tester.ensureVisible(select);
+      await tester.tap(select);
+      await tester.pump();
+      await tester.pump();
+      expect(bridge.activeProfileId, _secondProfileId);
+      await flowNavigate(tester, 'Главная');
+      bridge.subscriptionsStatusGate = null;
+      pending.complete({'subscriptions': <Object?>[], 'automaticUpdatesEnabled': true});
+      await tester.pumpAndSettle();
+      expect(bridge.named('connectWireGuard'), isEmpty);
+      expect(bridge.named('selectWireGuardProfile'), hasLength(1));
+    });
+  });
+
+  testWidgets('Shop ready connect cannot silently substitute a newer native profile', (tester) async {
+    bridge.savedProfile = _profile;
+    bridge.profiles[_secondProfileId] = {'name': 'Запасной', 'config': _profile};
+    await _withApp(tester, () async {
+      final readyCatalog = bridge.catalog;
+      bridge.activeProfileId = _secondProfileId;
+      // First response is the fresh ready snapshot; the second is the selection
+      // which changed just before connection preparation reads native storage.
+      bridge.catalogReplies.addAll([readyCatalog, bridge.catalog]);
+      tester.widget<PushokAccountCard>(find.byType(PushokAccountCard)).onReadyToConnect!();
+      await tester.pumpAndSettle();
+      expect(bridge.named('connectWireGuard'), isEmpty);
+      expect(bridge.named('loadWireGuardProfile'), isEmpty);
+      expect(find.textContaining('Выбранный профиль изменился'), findsWidgets);
     });
   });
 

@@ -127,6 +127,7 @@ class _FlowHomeState extends State<FlowHome> with WidgetsBindingObserver {
   int _statusEpoch = 0;
   int _profileRequestEpoch = 0;
   int _tunnelIntentEpoch = 0;
+  int _shopConnectSequence = 0;
   bool _foreground = true;
   Map<String, int> feedback = {};
   String? feedbackMessage;
@@ -250,7 +251,8 @@ class _FlowHomeState extends State<FlowHome> with WidgetsBindingObserver {
     onTimeout: () => throw PlatformException(code: 'PROFILE_READ_TIMEOUT'),
   );
 
-  Future<void> _toggleTunnel({String? profile}) async {
+  Future<void> _toggleTunnel({String? profile, String? expectedProfileId,
+      bool Function()? continuationAllowed}) async {
     if (!_canToggleTunnel) return;
     final tunnelIntent = ++_tunnelIntentEpoch;
     final disconnecting = _ownsTunnel;
@@ -277,15 +279,20 @@ class _FlowHomeState extends State<FlowHome> with WidgetsBindingObserver {
         // Managed keys stay native; an explicit manual-profile Connect loads its raw config.
         // Native code verifies the selected ID and content again under its operation lease.
         final catalog = await _withProfileReadDeadline(WireGuardTunnel.listProfiles());
-        if (!mounted || !_foreground || requestEpoch != _profileRequestEpoch) return;
+        if (!mounted || !_foreground || requestEpoch != _profileRequestEpoch ||
+            !(continuationAllowed?.call() ?? true)) return;
         final active = catalog.activeProfile;
+        if (expectedProfileId != null && active?.id != expectedProfileId) {
+          throw PlatformException(code: 'PROFILE_CHANGED');
+        }
         if (active == null) {
           needsProfile = true;
           setState(() { _profiles = catalog; _profilesError = null; });
         } else {
           final config = active.isManaged ? null : profile ?? await _withProfileReadDeadline(
             WireGuardTunnel.loadProfile(profileId: active.id));
-          if (!mounted || !_foreground || requestEpoch != _profileRequestEpoch) return;
+          if (!mounted || !_foreground || requestEpoch != _profileRequestEpoch ||
+              !(continuationAllowed?.call() ?? true)) return;
           if (!active.isManaged && (config == null || config.trim().isEmpty)) {
             throw PlatformException(code: 'PROFILE_NOT_FOUND');
           }
@@ -315,6 +322,7 @@ class _FlowHomeState extends State<FlowHome> with WidgetsBindingObserver {
       if (mounted && (nativeOperationStarted ||
           (_foreground && requestEpoch == _profileRequestEpoch))) {
         final shopLoginNeeded = !disconnecting && _foreground &&
+            (continuationAllowed?.call() ?? true) &&
             !_homeAccountAuthorized &&
             error is PlatformException && error.code == 'SHOP_LOGIN_REQUIRED';
         if (shopLoginNeeded) {
@@ -365,19 +373,40 @@ class _FlowHomeState extends State<FlowHome> with WidgetsBindingObserver {
   }
 
   Future<void> _connectAfterShopReady() async {
-    if (!mounted || !_foreground || _ownsTunnel) return;
+    if (!mounted || !_foreground || _ownsTunnel || _settingsOpen) return;
+    final source = _homeAccountKey.currentState;
+    if (source == null) return;
+    final request = ++_shopConnectSequence;
+    final foreground = _profileRequestEpoch;
+    final intent = _tunnelIntentEpoch;
+    final accountIntent = source.connectionIntentGeneration;
+    final requiresAccount = source.hasActiveAccount;
+    bool contextCurrent() => mounted && _foreground && !_settingsOpen &&
+        request == _shopConnectSequence && foreground == _profileRequestEpoch &&
+        identical(source, _homeAccountKey.currentState) && source.mounted &&
+        accountIntent == source.connectionIntentGeneration &&
+        (!requiresAccount || source.hasActiveAccount);
+    bool current() => contextCurrent() && intent == _tunnelIntentEpoch && !_ownsTunnel;
     await _readSubscriptions();
+    if (!current()) return;
     // A subscription import is committed natively before this callback. Read
     // the resulting catalog and tunnel status before asking for Android consent.
-    for (var attempt = 0; attempt < 3 && mounted && _foreground; attempt++) {
+    // The callback may outlive Stop, logout, profile selection or app switching.
+    // Capture its authority before the first await, and the profile ID only
+    // after this new authoritative catalog so a newly imported feed can work.
+    for (var attempt = 0; attempt < 3; attempt++) {
       await _refreshProfileStatus();
-      if (_canToggleTunnel && _profiles?.activeProfile != null) break;
+      if (!current()) return;
+      final active = _profiles?.activeProfile;
+      if (_canToggleTunnel && _profilesError == null && active != null) {
+        await _toggleTunnel(expectedProfileId: active.id,
+          continuationAllowed: contextCurrent);
+        return;
+      }
       await Future<void>.delayed(const Duration(milliseconds: 150));
+      if (!current()) return;
     }
-    if (!mounted || !_foreground || _ownsTunnel) return;
-    if (_canToggleTunnel && _profiles?.activeProfile != null) {
-      await _toggleTunnel();
-    } else {
+    if (current()) {
       _showNotice('Профиль получен. Нажмите «Подключить» ещё раз, '
           'когда обновится состояние соединения.');
     }

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pushok_flow/platform/subscriptions.dart';
@@ -358,5 +360,54 @@ void main() {
     await bridge.setAutomaticUpdates(false);
     expect(calls.last.arguments, {'enabled': false});
     expect(calls.any((call) => call.method.contains('connect')), isFalse);
+  });
+
+  testWidgets('A stalled read-only status has a bounded failure and ignores late native data', (tester) async {
+    const channel = MethodChannel('shop.pushok.flow/subscriptions');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final pending = Completer<Object?>();
+    var reads = 0;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      expect(call.method, 'status');
+      return ++reads == 1 ? pending.future : _status();
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final bridge = FlowSubscriptions(isAndroid: true);
+    Object? result;
+    final read = bridge.status().then<void>((value) { result = value; },
+      onError: (Object error) { result = error; });
+    await tester.pump(const Duration(seconds: 4));
+    expect(result, isNull);
+    await tester.pump(const Duration(seconds: 1));
+    await read;
+    expect(result, isA<PlatformException>().having((e) => e.code,
+      'code', 'SUBSCRIPTION_STATE_UNAVAILABLE'));
+    pending.completeError(PlatformException(code: 'PRIVATE_OLD_ERROR',
+      message: 'PRIVATE_LATE_DETAILS'));
+    await tester.pump();
+    expect(result, isA<PlatformException>().having((e) => e.code,
+      'code', 'SUBSCRIPTION_STATE_UNAVAILABLE'));
+    expect((await bridge.status()).subscriptions.single.id, _id);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Read deadline never times out an in-flight subscription mutation', (tester) async {
+    const channel = MethodChannel('shop.pushok.flow/subscriptions');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final pending = Completer<Object?>();
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      expect(call.method, 'importSubscription');
+      return pending.future;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    var finished = false;
+    final imported = FlowSubscriptions(isAndroid: true)
+        .importSubscription('https://example.invalid/sub/SYNTHETIC_TOKEN', 'Подписка')
+        .then((value) { finished = true; return value; });
+    await tester.pump(const Duration(seconds: 8));
+    expect(finished, isFalse, reason: 'Native mutation still owns its eventual commit.');
+    pending.complete(_status());
+    expect((await imported).subscriptions.single.id, _id);
+    expect(finished, isTrue);
   });
 }

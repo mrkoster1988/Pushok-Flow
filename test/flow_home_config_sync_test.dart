@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -91,6 +93,17 @@ void main() {
     messenger.setMockMethodCallHandler(_accountChannel, null);
     messenger.setMockMethodCallHandler(_subscriptionChannel, null);
   });
+
+  Future<void> pumpReplies(WidgetTester tester) async {
+    for (var i = 0; i < 6; i++) await tester.pump();
+  }
+
+  Future<void> resumeCard(WidgetTester tester) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pump();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await pumpReplies(tester);
+  }
 
   testWidgets('Get config syncs immediately without opting into background sync',
       (tester) async {
@@ -279,6 +292,198 @@ void main() {
     expect(syncCalls, 1);
     key.currentState!.requestConnection();
     for (var i = 0; i < 3; i++) await tester.pump();
+    expect(syncCalls, 1);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  for (final shift in const [Duration(hours: -1), Duration(hours: 1)]) {
+    testWidgets('Shop rate-limit retry uses elapsed time after wall-clock shift $shift', (tester) async {
+      final key = GlobalKey<PushokAccountCardState>();
+      final account = _connectedAccount();
+      var now = DateTime.now();
+      var ready = 0;
+      messenger.setMockMethodCallHandler(_accountChannel, (call) async => account);
+      messenger.setMockMethodCallHandler(_subscriptionChannel, (call) async {
+        if (call.method == 'status') return _shopState(shopState);
+        if (call.method == 'syncShop') {
+          syncCalls++;
+          if (syncCalls == 1) throw PlatformException(code: 'SHOP_RATE_LIMITED');
+          shopState = 'active';
+          return _shopState(shopState);
+        }
+        throw MissingPluginException(call.method);
+      });
+      await tester.pumpWidget(MaterialApp(home: Scaffold(body: PushokAccountCard(
+        key: key, isAndroid: true, compactHome: true, now: () => now,
+        onReadyToConnect: () => ready++))));
+      await pumpReplies(tester);
+      key.currentState!.requestConnection();
+      await pumpReplies(tester);
+      expect(syncCalls, 1);
+      now = now.add(shift);
+      key.currentState!.requestConnection();
+      await pumpReplies(tester);
+      expect(syncCalls, 1, reason: 'Moving the clock forward cannot bypass the gate.');
+      now = now.add(const Duration(seconds: 69));
+      await tester.pump(const Duration(seconds: 69));
+      expect(syncCalls, 1);
+      now = now.add(const Duration(seconds: 1));
+      await tester.pump(const Duration(seconds: 1));
+      await pumpReplies(tester);
+      expect(syncCalls, 2, reason: 'Moving the clock back cannot extend the 70-second gate.');
+      expect(ready, 1);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets('Automatic Shop interval survives clock shift and pause/resume $shift', (tester) async {
+      final account = _connectedAccount();
+      var now = DateTime.now();
+      messenger.setMockMethodCallHandler(_accountChannel, (call) async => account);
+      messenger.setMockMethodCallHandler(_subscriptionChannel, (call) async {
+        if (call.method == 'syncShop') {
+          syncCalls++;
+          shopState = 'active';
+        } else if (call.method != 'status') {
+          throw MissingPluginException(call.method);
+        }
+        return {..._shopState(shopState), 'shopAutoSyncEnabled': true};
+      });
+      await tester.pumpWidget(MaterialApp(home: Scaffold(body: PushokAccountCard(
+        isAndroid: true, compactHome: true, now: () => now))));
+      await pumpReplies(tester);
+      expect(syncCalls, 1);
+      now = now.add(shift);
+      await resumeCard(tester);
+      expect(syncCalls, 1);
+      now = now.add(const Duration(minutes: 4, seconds: 59));
+      await tester.pump(const Duration(minutes: 4, seconds: 59));
+      await resumeCard(tester);
+      expect(syncCalls, 1);
+      now = now.add(const Duration(seconds: 1));
+      await tester.pump(const Duration(seconds: 1));
+      await resumeCard(tester);
+      expect(syncCalls, 2, reason: 'A new foreground refresh is eligible after five elapsed minutes.');
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  testWidgets('An automatic rate-limit retry is not swallowed by the ordinary five-minute interval', (tester) async {
+    messenger.setMockMethodCallHandler(_subscriptionChannel, (call) async {
+      if (call.method == 'syncShop') {
+        syncCalls++;
+        if (syncCalls == 1) throw PlatformException(code: 'SHOP_RATE_LIMITED');
+        shopState = 'active';
+      } else if (call.method != 'status') {
+        throw MissingPluginException(call.method);
+      }
+      return {..._shopState(shopState), 'shopAutoSyncEnabled': true};
+    });
+    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: PushokAccountCard(
+      isAndroid: true, compactHome: true))));
+    await pumpReplies(tester);
+    expect(syncCalls, 1);
+    await tester.pump(const Duration(seconds: 70));
+    await pumpReplies(tester);
+    expect(syncCalls, 2);
+    expect(find.text('Ваше личное подключение готово'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('Rate-limit cooldown starts when the delayed response arrives', (tester) async {
+    final key = GlobalKey<PushokAccountCardState>();
+    final first = Completer<Object?>();
+    var now = DateTime.now();
+    messenger.setMockMethodCallHandler(_subscriptionChannel, (call) async {
+      if (call.method == 'status') return _shopState(shopState);
+      if (call.method == 'syncShop') {
+        syncCalls++;
+        if (syncCalls == 1) return first.future;
+        shopState = 'active';
+        return _shopState(shopState);
+      }
+      throw MissingPluginException(call.method);
+    });
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: PushokAccountCard(
+      key: key, isAndroid: true, compactHome: true, now: () => now))));
+    await pumpReplies(tester);
+    key.currentState!.requestConnection();
+    await pumpReplies(tester);
+    now = now.add(const Duration(seconds: 30));
+    await tester.pump(const Duration(seconds: 30));
+    first.completeError(PlatformException(code: 'SHOP_RATE_LIMITED'));
+    await pumpReplies(tester);
+    now = now.add(const Duration(seconds: 69));
+    await tester.pump(const Duration(seconds: 69));
+    expect(syncCalls, 1);
+    now = now.add(const Duration(seconds: 1));
+    await tester.pump(const Duration(seconds: 1));
+    await pumpReplies(tester);
+    expect(syncCalls, 2);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('Rate-limit gate persists in background and retries only on return', (tester) async {
+    final key = GlobalKey<PushokAccountCardState>();
+    var ready = 0;
+    var now = DateTime.now();
+    messenger.setMockMethodCallHandler(_subscriptionChannel, (call) async {
+      if (call.method == 'status') return _shopState(shopState);
+      if (call.method == 'syncShop') {
+        syncCalls++;
+        if (syncCalls == 1) throw PlatformException(code: 'SHOP_RATE_LIMITED');
+        shopState = 'active';
+        return _shopState(shopState);
+      }
+      throw MissingPluginException(call.method);
+    });
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: PushokAccountCard(
+      key: key, isAndroid: true, compactHome: true, now: () => now,
+      onReadyToConnect: () => ready++))));
+    await pumpReplies(tester);
+    key.currentState!.requestConnection();
+    await pumpReplies(tester);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    now = now.add(const Duration(seconds: 90));
+    await tester.pump(const Duration(seconds: 90));
+    expect(syncCalls, 1);
+    expect(ready, 0);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await pumpReplies(tester);
+    expect(syncCalls, 2);
+    expect(ready, 1);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('Logout cancels a scheduled Shop retry and invalidates the ready continuation', (tester) async {
+    final key = GlobalKey<PushokAccountCardState>();
+    var signedOut = false;
+    messenger.setMockMethodCallHandler(_accountChannel, (call) async {
+      if (call.method == 'logout') signedOut = true;
+      if (!signedOut) return _connectedAccount();
+      return {'state': 'signed_out', 'busy': false, 'errorCode': null, 'pending': null,
+        'recoveryAvailable': false, 'stale': false, 'sessionExpiresAt': null,
+        'refreshedAt': null, 'profile': null};
+    });
+    messenger.setMockMethodCallHandler(_subscriptionChannel, (call) async {
+      if (call.method == 'status') return {..._shopState(shopState), 'shopAutoSyncEnabled': true};
+      if (call.method == 'syncShop') {
+        syncCalls++;
+        throw PlatformException(code: 'SHOP_RATE_LIMITED');
+      }
+      throw MissingPluginException(call.method);
+    });
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: SingleChildScrollView(
+      child: PushokAccountCard(key: key, isAndroid: true)))));
+    await pumpReplies(tester);
+    expect(syncCalls, 1);
+    final generation = key.currentState!.connectionIntentGeneration;
+    final logout = find.byKey(const Key('logout_flow_account'));
+    await tester.ensureVisible(logout);
+    await tester.tap(logout);
+    await pumpReplies(tester);
+    expect(signedOut, isTrue);
+    expect(key.currentState!.connectionIntentGeneration, greaterThan(generation));
+    await tester.pump(const Duration(seconds: 90));
     expect(syncCalls, 1);
     await tester.pumpWidget(const SizedBox.shrink());
   });

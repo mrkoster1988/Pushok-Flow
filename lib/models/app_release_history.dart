@@ -61,10 +61,16 @@ bool _isPlainReleaseText(String text) {
   return true;
 }
 
-/// Bundled descriptions stay readable offline. Keep the five most recent
-/// Android versions; do not turn test results or publication plans into claims.
+/// Bundled descriptions stay readable offline. Keep the installed release
+/// aligned; do not turn test results or publication plans into claims.
 const bundledAppReleaseHistory = <AppReleaseNotes>[
   AppReleaseNotes(versionName: appVersionName, versionCode: appVersionCode, changes: [
+    'Получение профиля больше не продолжает устаревшую команду подключения после остановки, смены аккаунта, профиля или возвращения в приложение.',
+    'Проверка интернета повторно сверяет действующее подключение перед показом результата. Частые запросы не создают очередь проверок.',
+    'Повтор получения подписки после ограничения Shop запускается по истечении паузы. Изменение времени телефона не удлиняет ожидание и не обходит ограничение.',
+    'Чтение состояния подписок ограничено по времени. Недоступный ответ не удаляет сохранённые профили и не прерывает операции их обновления.',
+  ]),
+  AppReleaseNotes(versionName: '2.0.14', versionCode: 79, changes: [
     'Показатель «Отклик» измеряет TCP-подключение к контрольному сервису через действующее подключение Flow. Поиск адреса DNS не входит в число миллисекунд.',
     'Смена подключения, выход из приложения или нажатие «Отключить» отменяют устаревший замер. Если проверенный маршрут недоступен, отображается прочерк.',
     'В справке уточнён смысл показателей: отклик, трафик и возраст обмена ключами описывают разные свойства подключения.',

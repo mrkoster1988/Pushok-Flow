@@ -234,7 +234,13 @@ class FlowSubscriptions {
       await _channel.invokeMethod<Object?>(method, arguments));
   }
 
-  Future<SubscriptionStatus> status() => _status('status');
+  // Only a read-only snapshot has a Dart deadline. Native imports, refreshes
+  // and deletions own their completion and must not be reported as cancelled
+  // while they may still commit their result.
+  Future<SubscriptionStatus> status() => _status('status').timeout(
+    const Duration(seconds: 5),
+    onTimeout: () => throw PlatformException(code: 'SUBSCRIPTION_STATE_UNAVAILABLE'),
+  );
   Future<String> telegramProxyState() async =>
       await _channel.invokeMethod<String>('telegramProxyState') ?? 'ready';
 

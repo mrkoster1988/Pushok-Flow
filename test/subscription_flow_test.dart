@@ -50,6 +50,7 @@ class _Bridge {
   final refreshErrors = <String, String>{};
   final refreshedIds = <String>[];
   Object? subscriptionStatusError;
+  Completer<Object?>? subscriptionStatusReply;
   Completer<Object?>? pendingReply;
   Completer<Object?>? refreshReply;
   Completer<Object?>? automaticUpdatesReply;
@@ -122,6 +123,7 @@ class _Bridge {
     switch (call.method) {
       case 'status':
         if (subscriptionStatusError != null) throw subscriptionStatusError!;
+        if (subscriptionStatusReply != null) return subscriptionStatusReply!.future;
         return subscriptions;
       case 'takePendingLink':
         final reply = pendingReply;
@@ -1215,6 +1217,39 @@ void main() {
     final edit = find.byKey(const ValueKey('edit_wireguard_profile_$_manualId'));
     await tester.ensureVisible(edit);
     expect(tester.widget<OutlinedButton>(edit).onPressed, isNotNull);
+    expect(bridge.calls, isNot(contains('importSubscription')));
+    expect(bridge.calls, isNot(contains('refreshDue')));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('A stalled subscription status retains cached servers and permits a fresh retry', (tester) async {
+    final bridge = _Bridge()
+      ..pending = null
+      ..imported = true
+      ..automaticUpdatesEnabled = false;
+    await _pump(tester, bridge);
+    await openServers(tester);
+    final pending = Completer<Object?>();
+    bridge.subscriptionStatusReply = pending;
+    final refresh = find.byKey(const Key('refresh_subscriptions_list'));
+    await tester.ensureVisible(refresh);
+    await tester.tap(refresh);
+    await tester.pump();
+    expect(tester.widget<IconButton>(refresh).onPressed, isNull);
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('subscriptions_error')), findsOneWidget);
+    expect(find.byKey(const ValueKey('subscription_$_subscriptionId')), findsOneWidget);
+    expect(tester.widget<IconButton>(refresh).onPressed, isNotNull);
+    bridge.subscriptionStatusReply = null;
+    pending.complete({'subscriptions': <Object?>[], 'automaticUpdatesEnabled': false});
+    await tester.pump();
+    expect(find.byKey(const ValueKey('subscription_$_subscriptionId')), findsOneWidget,
+      reason: 'The timed-out empty snapshot cannot erase a confirmed cached list.');
+    await tester.tap(refresh);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('subscriptions_error')), findsNothing);
+    expect(find.byKey(const ValueKey('subscription_$_subscriptionId')), findsOneWidget);
     expect(bridge.calls, isNot(contains('importSubscription')));
     expect(bridge.calls, isNot(contains('refreshDue')));
     await tester.pumpWidget(const SizedBox.shrink());
