@@ -361,7 +361,18 @@ class ProfileSubscriptions(
         if (!Regex("https://pushok[.]shop/shop/flow/wireguard/[A-Za-z0-9_-]{43}").matches(url)) {
             throw FlowShopFailure("SHOP_PROTOCOL_INVALID")
         }
-        val response = downloader.fetch(url, ::checkGuest)
+        val prior = store.subscriptionRecords().firstOrNull { it.url == url }
+        val response = try { downloader.fetch(url, ::checkGuest) }
+        catch (failure: SubscriptionFailure) {
+            if (failure.code == "SUBSCRIPTION_AUTH_REQUIRED" && prior != null && SubscriptionFeed.isManaged(prior.format)) {
+                guardedWrite(operationEpoch) {
+                    checkGuest()
+                    store.denySubscription(prior.id, prior.url)
+                    shopSyncState = "revoked"
+                }
+            }
+            throw failure
+        }
         val feed = try { SubscriptionFeed.parse(response.body, response.userInfo, response.title, response.endpointReceipt) }
             finally { response.body.fill(0) }
         if (!SubscriptionFeed.isManaged(feed.format)) throw FlowShopFailure("SHOP_PROTOCOL_INVALID")

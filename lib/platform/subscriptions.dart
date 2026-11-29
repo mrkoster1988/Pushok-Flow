@@ -35,7 +35,7 @@ class FlowSubscription {
   final int? usedBytes;
   final int? totalBytes;
   final SubscriptionFormat format;
-  /// The provider's declared state. A stored active lease may expire locally.
+  /// Native access state includes durable provider denial; active may expire locally.
   final SubscriptionAccessState state;
 
   bool get isWireGuard => format == SubscriptionFormat.wireGuardV1 ||

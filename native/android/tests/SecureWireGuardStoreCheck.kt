@@ -345,7 +345,7 @@ private fun v3ProofPersistsWithoutRenewalAndRejectsCorruption() {
 }
 
 private fun durableDenialMigratesV5WithoutLosingEndpointProof() {
-    val context = Context()
+    var context = Context()
     val store = SecureWireGuardStore(context)
     val config = "[Interface]\nPrivateKey = AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=\n" +
         "Address = 10.77.0.2/32\n[Peer]\nPublicKey = AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=\n" +
@@ -363,7 +363,8 @@ private fun durableDenialMigratesV5WithoutLosingEndpointProof() {
     val v5 = decryptCatalog(context).put("version", 5)
     v5.getJSONArray("subscriptions").getJSONObject(0).remove("accessDenied")
     replaceCatalog(context, v5)
-    val migrated = SecureWireGuardStore(context.recreated())
+    context = context.recreated()
+    val migrated = SecureWireGuardStore(context)
     check(!migrated.subscriptionRecords().single().accessDenied)
     check(migrated.endpointLease(selected, config) == lease)
     migrated.denySubscription(id, url)
@@ -385,7 +386,7 @@ private fun durableDenialMigratesV5WithoutLosingEndpointProof() {
         expectCorruptCatalog { SecureWireGuardStore(context.recreated()).load() }
     }
     replaceCatalog(context, encrypted)
-    restarted.refreshSubscription(id, url, feed, 2)
+    SecureWireGuardStore(context).refreshSubscription(id, url, feed, 2)
     val recovered = SecureWireGuardStore(context.recreated())
     check(!recovered.subscriptionRecords().single().accessDenied)
     check(recovered.load() == config && recovered.endpointLease(selected, config) == lease)

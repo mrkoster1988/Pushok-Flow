@@ -776,7 +776,26 @@ private fun providerDenialSurvivesRestartUntilValidatedRefresh() {
             check(f.invoke("syncShop").status()["shopSyncState"] == "active")
             check(!f.store.subscriptionRecords().first().accessDenied)
         }
-    } finally { account.current = previous; account.remembered = remembered }
+        account.remembered = null
+        val guestUrl = "https://pushok.shop/shop/flow/wireguard/" + "G".repeat(43)
+        FlowShopBridgeClient.response = FlowShopBridgePolicy.Reply("active", guestUrl)
+        Fixture(count = 0).use { f ->
+            f.responses[100] = ResponseSpec(body = managedBody(1))
+            f.invoke("syncGuest").status()
+            val selected = f.store.metadata()["activeProfileId"] as String
+            f.responses[100] = ResponseSpec(status = 410)
+            check(f.invoke("syncGuest").code == "SUBSCRIPTION_AUTH_REQUIRED")
+            check(f.store.subscriptionRecords().single().accessDenied)
+            Fixture(count = 0, store = SecureWireGuardStore(f.store)).use { restarted ->
+                restarted.responses[100] = ResponseSpec(status = 503)
+                check(restarted.invoke("prepareConnection", mapOf("profileId" to selected)).code == "SUBSCRIPTION_NETWORK_ERROR")
+                check((runCatching { restarted.store.load(selected) }.exceptionOrNull() as ProfileCatalogFailure).code == "SUBSCRIPTION_REVOKED")
+            }
+        }
+    } finally {
+        account.current = previous; account.remembered = remembered
+        FlowShopBridgeClient.response = FlowShopBridgePolicy.Reply("disabled", null)
+    }
 }
 
 private fun statusReadsAreBoundedWithoutCancellingMutations() {
