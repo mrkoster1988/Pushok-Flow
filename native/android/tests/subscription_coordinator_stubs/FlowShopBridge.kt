@@ -50,5 +50,8 @@ internal class FlowShopBridgeClient(context: Context) {
 }
 
 internal object TelegramProxyLink {
-    fun fetch() = android.net.Uri.parse("tg://proxy?server=proxy.example&port=443&secret=fixture")
+    fun fetch(isCurrent: () -> Unit = {}): android.net.Uri {
+        isCurrent()
+        return android.net.Uri.parse("tg://proxy?server=proxy.example&port=443&secret=fixture")
+    }
 }

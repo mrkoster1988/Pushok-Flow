@@ -350,7 +350,8 @@ private fun durableDenialMigratesV5WithoutLosingEndpointProof() {
     val config = "[Interface]\nPrivateKey = AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=\n" +
         "Address = 10.77.0.2/32\n[Peer]\nPublicKey = AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=\n" +
         "Endpoint = vpn.example.invalid:51820\nAllowedIPs = 0.0.0.0/0, ::/0\n"
-    val choices = listOf(ManagedEndpointCandidate("primary", 1, 4, "8.8.8.8", 51820))
+    val choices = listOf(ManagedEndpointCandidate("primary", 1, 4, "8.8.8.8", 51820),
+        ManagedEndpointCandidate("alternate", 1, 6, "2606:4700:4700::1111", 51820))
     val feed = SubscriptionFeed.Parsed(listOf(SubscriptionFeed.Entry("Device", config, "profile", choices,
         1_700_000_180_000)), null, 4_102_444_800_000, null, null, format = "wireguard-v3", revision = 19,
         generatedAt = 1_700_000_000_000,
@@ -404,6 +405,6 @@ fun main() {
         v2EndpointRoundTripMigrationAndCorruption()
         v3ProofPersistsWithoutRenewalAndRejectsCorruption()
         check(SubscriptionStoreFixtureKey.reads > 0)
-        println("Actual profile store: encrypted endpoint round trip, v1/v2/v3/v4 compatibility, tombstones and corrupt-record rejection checks passed")
+        println("Actual profile store: AES-GCM v1-v6 compatibility, v5 endpoint proof preservation, durable denial/recovery, tombstones and corrupt-record rejection checks passed")
     } finally { Security.removeProvider("AndroidKeyStore") }
 }

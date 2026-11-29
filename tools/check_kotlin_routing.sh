@@ -373,6 +373,23 @@ import sys
 if hashlib.sha256(Path(sys.argv[1]).read_bytes()).hexdigest() != 'dfb7bae2f404cfe0b72b4d23944698cb716b7665171812a0a4d0f5926c0fac79':
     raise SystemExit('Pinned Android JSON test library checksum mismatch')
 ANDROID_JSON_CHECK
+kotlinc native/android/app/src/main/kotlin/shop/pushok/flow/BoundedNetworkCall.kt \
+  native/android/app/src/main/kotlin/shop/pushok/flow/TelegramProxyLink.kt \
+  native/android/app/src/main/kotlin/shop/pushok/flow/RouteSettingsStore.kt \
+  native/android/app/src/main/kotlin/shop/pushok/flow/RouteRecommendationPolicy.kt \
+  native/android/app/src/main/kotlin/shop/pushok/flow/RouteRecommendationStore.kt \
+  native/android/app/src/main/kotlin/shop/pushok/flow/RecommendationAutomation.kt \
+  native/android/app/src/main/kotlin/shop/pushok/flow/RouteRecommendations.kt \
+  native/android/tests/public_transport_stubs/*.kt \
+  native/android/tests/account_transport_stubs/AndroidOs.kt \
+  native/android/tests/subscription_coordinator_stubs/FlutterChannel.kt \
+  native/android/tests/PublicHttpTransportCheck.kt \
+  -classpath "$json_core" -include-runtime -d "$out/public-http-transport-tests.jar"
+for scenario in telegram-open telegram-stream telegram-read telegram-close telegram-disconnect \
+  telegram-cancel telegram-admission route-open route-stream route-read route-close route-disconnect \
+  route-ui-cancel route-dispose route-optout route-admission normal; do
+  java -cp "$out/public-http-transport-tests.jar:$android_json" shop.pushok.flow.PublicHttpTransportCheckKt "$scenario"
+done
 kotlinc native/android/app/src/main/kotlin/shop/pushok/flow/FlowAccountPolicy.kt \
   native/android/app/src/main/kotlin/shop/pushok/flow/FlowAccountSessionManager.kt \
   native/android/app/src/main/kotlin/shop/pushok/flow/FlowAccountStore.kt \

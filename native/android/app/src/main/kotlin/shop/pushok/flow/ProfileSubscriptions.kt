@@ -214,7 +214,7 @@ class ProfileSubscriptions(
     private fun openTelegramProxy(result: MethodChannel.Result) {
         val operation = epoch.get()
         reads.execute {
-            val link = runCatching { TelegramProxyLink.fetch() }.getOrNull()
+            val link = runCatching { TelegramProxyLink.fetch { ensureActive(operation) } }.getOrNull()
             main.post {
                 try {
                     ensureActive(operation)
