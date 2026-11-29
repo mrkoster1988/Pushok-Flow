@@ -1,0 +1,31 @@
+{
+  "expectedTag": "v2.0.17",
+  "anonymousRequests": true,
+  "authenticationHeadersSent": false,
+  "cookieJarUsed": false,
+  "assets": {
+    "Pushok-Flow-v2.0.17.apk.sha256": {
+      "name": "Pushok-Flow-v2.0.17.apk.sha256",
+      "requestUrl": "https://github.com/mrkoster1988/Pushok-Flow/releases/download/v2.0.17/Pushok-Flow-v2.0.17.apk.sha256",
+      "requestedAt": "2026-11-29T14:58:19.464182+00:00",
+      "matches": true,
+      "httpStatus": 200,
+      "finalUrl": "https://release-assets.githubusercontent.com/github-production-release-asset/1465732364/03a1bfd0-d6b0-4716-8ddf-a986c3082c4e",
+      "completedAt": "2026-11-29T14:58:28.100108+00:00",
+      "sizeBytes": 90,
+      "sha256": "3fb5b8dd5d6868a768752b6e670bc5a59d9f8b673b4884533944d8a7df6a3c0a"
+    },
+    "Pushok-Flow-v2.0.17.apk": {
+      "name": "Pushok-Flow-v2.0.17.apk",
+      "requestUrl": "https://github.com/mrkoster1988/Pushok-Flow/releases/download/v2.0.17/Pushok-Flow-v2.0.17.apk",
+      "requestedAt": "2026-11-29T14:58:19.461522+00:00",
+      "matches": true,
+      "httpStatus": 200,
+      "finalUrl": "https://release-assets.githubusercontent.com/github-production-release-asset/1465732364/24220710-e712-43e8-98d7-c8dd87474bc7",
+      "completedAt": "2026-11-29T14:58:28.611136+00:00",
+      "sizeBytes": 28747101,
+      "sha256": "1615b8fd8c037e56736bab79c395ecf6c9ee662d5dc27edf16a71024b2f943b8"
+    }
+  },
+  "status": "passed"
+}
