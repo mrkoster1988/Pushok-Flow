@@ -46,7 +46,8 @@ private class NativeFixture {
         manager.properties[network] = LinkProperties(1)
         network.bind = { (it as NativeRouteSocket).bound = true }
     }
-    fun prepare() = ManagedEndpointNetwork.prepare(context, config, listOf(nativeV6, nativeV4), {}, selector)
+    fun prepare(fresh: () -> Boolean = { true }) =
+        ManagedEndpointNetwork.prepare(context, config, listOf(nativeV6, nativeV4), {}, selector, fresh)
 }
 
 private fun defaultNetworkAndGenerationFences() {
@@ -97,5 +98,14 @@ private fun unknownNetworkPreservesOriginalConfig() {
 fun main() {
     defaultNetworkAndGenerationFences()
     unknownNetworkPreservesOriginalConfig()
+    val expired = NativeFixture()
+    check(expired.prepare { false }.config === expired.config && expired.sockets.isEmpty())
+    val race = NativeFixture()
+    var fresh = true
+    val prepared = race.prepare { fresh }
+    check(prepared.config.peers.single().endpoint.get().host == nativeV4.address)
+    fresh = false
+    prepared.requireCurrent()
+    check(prepared.config === race.config) // expires during preparation: original Endpoint at first UP
     println("Android endpoint wrapper: physical default binding, CLAT-compatible route selection, network/link fences and original-config fallback passed")
 }

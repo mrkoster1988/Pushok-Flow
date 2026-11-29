@@ -421,8 +421,12 @@ open class MainActivity : FlutterActivity() {
                         selectedCandidates = (expectedProfileId as? String)?.let {
                             secureStore.endpointCandidates(it, raw)
                         } ?: emptyList()
+                        val endpointLease = (expectedProfileId as? String)?.let {
+                            secureStore.endpointLease(it, raw)
+                        }
                         val prepared = ManagedEndpointNetwork.prepare(applicationContext, config,
-                            selectedCandidates!!, ::validateActivation)
+                            selectedCandidates!!, ::validateActivation,
+                            fresh = { endpointLease?.fresh(AndroidEndpointClock.sample()) == true })
                         Session.protocol = requestedProtocol
                         try {
                             ManagedActivation.connect(validate = ::validateActivation, activate = {
@@ -715,7 +719,7 @@ open class MainActivity : FlutterActivity() {
                     "openInternetCheckSupport" -> {
                         val code = call.argument<String>("code")
                         val epoch = (call.argument<Number>("epoch"))?.toLong()
-                        if (code !in setOf("ok", "dns", "https", "unknown") || epoch == null || epoch <= 0) {
+                        if (code !in setOf("ok", "dns", "https", "service", "unknown") || epoch == null || epoch <= 0) {
                             result.error("INVALID_CHECK", null, null)
                         } else try {
                             val link = android.net.Uri.parse("https://pushok.shop/ai-support?start=flowcheck_${code}_${epoch}")

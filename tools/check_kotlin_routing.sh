@@ -164,6 +164,7 @@ profile_import_core=(
   native/android/archived/multiprotocol/SubscriptionFeed.kt
   native/android/app/src/main/kotlin/shop/pushok/flow/ManagedWireGuardFeed.kt
   native/android/app/src/main/kotlin/shop/pushok/flow/ManagedWireGuardEndpoints.kt
+  native/android/app/src/main/kotlin/shop/pushok/flow/ManagedEndpointFreshness.kt
   native/android/app/src/main/kotlin/shop/pushok/flow/WireGuardRouting.kt
   native/android/archived/multiprotocol/ProfileCatalogStore.kt
   native/android/app/src/main/kotlin/shop/pushok/flow/SubscriptionLinks.kt
@@ -222,6 +223,7 @@ subscription_core=(
   native/android/archived/multiprotocol/SubscriptionFeed.kt
   native/android/app/src/main/kotlin/shop/pushok/flow/ManagedWireGuardFeed.kt
   native/android/app/src/main/kotlin/shop/pushok/flow/ManagedWireGuardEndpoints.kt
+  native/android/app/src/main/kotlin/shop/pushok/flow/ManagedEndpointFreshness.kt
   native/android/app/src/main/kotlin/shop/pushok/flow/WireGuardRouting.kt
   native/android/archived/multiprotocol/ProfileCatalogStore.kt
   native/android/tests/wireguard_runtime_stubs/AndroidBuild.kt
@@ -242,11 +244,20 @@ kotlinc "${shipping_core[@]}" native/android/tests/WireGuardOnlyCheck.kt \
   native/android/tests/ManagedWireGuardFeedCheck.kt \
   native/android/tests/ManagedEndpointCheck.kt \
   native/android/tests/ManagedEndpointCatalogCheck.kt \
+  native/android/tests/ManagedEndpointFreshnessCheck.kt \
   -classpath "$wireguard_core" -include-runtime -d "$out/wireguard-only.jar"
 java -cp "$out/wireguard-only.jar:$wireguard_core" shop.pushok.flow.WireGuardOnlyCheckKt
 java -cp "$out/wireguard-only.jar:$wireguard_core" shop.pushok.flow.ManagedWireGuardFeedCheckKt
 java -cp "$out/wireguard-only.jar:$wireguard_core" shop.pushok.flow.ManagedEndpointCheckKt
 java -cp "$out/wireguard-only.jar:$wireguard_core" shop.pushok.flow.ManagedEndpointCatalogCheckKt
+java -cp "$out/wireguard-only.jar:$wireguard_core" shop.pushok.flow.ManagedEndpointFreshnessCheckKt
+kotlinc native/android/app/src/main/kotlin/shop/pushok/flow/ManagedEndpointFreshness.kt \
+  native/android/app/src/main/kotlin/shop/pushok/flow/AndroidEndpointClock.kt \
+  native/android/tests/endpoint_clock_stubs/*.kt native/android/tests/AndroidEndpointClockCheck.kt \
+  -include-runtime -d "$out/endpoint-clock.jar"
+java -jar "$out/endpoint-clock.jar" normal
+java -jar "$out/endpoint-clock.jar" denied
+java -jar "$out/endpoint-clock.jar" missing
 kotlinc "${shipping_core[@]}" \
   native/android/app/src/main/kotlin/shop/pushok/flow/BoundedNetworkCall.kt \
   native/android/app/src/main/kotlin/shop/pushok/flow/ManagedEndpointSelection.kt \
@@ -278,6 +289,7 @@ kotlinc "${subscription_core[@]}" \
   native/android/app/src/main/kotlin/shop/pushok/flow/BoundedNetworkCall.kt \
   native/android/app/src/main/kotlin/shop/pushok/flow/SubscriptionDownloader.kt \
   native/android/app/src/main/kotlin/shop/pushok/flow/ProfileSubscriptions.kt \
+  native/android/app/src/main/kotlin/shop/pushok/flow/AndroidEndpointClock.kt \
   native/android/app/src/main/kotlin/shop/pushok/flow/ManagedConnectionPolicy.kt \
   native/android/app/src/main/kotlin/shop/pushok/flow/FlowShopBridgePolicy.kt \
   native/android/app/src/main/kotlin/shop/pushok/flow/FlowShopBindingStore.kt \

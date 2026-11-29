@@ -79,6 +79,49 @@ private fun lossOfAuthorityOrNetworkDoesNotChangeNodes() {
     check(!policy.current(token))
 }
 
+private fun unavailableProbeServiceDoesNotSpendReserves() {
+    for (guarded in listOf(false, true)) {
+        val policy = ManagedFailoverPolicy()
+        val token = policy.start("primary", "account-feed")
+        check(policy.observe(token, sample(guarded = guarded)) == null)
+        // Each service reply breaks the failure streak, including a reply after
+        // a previous path error. It does not claim that Internet access passed.
+        repeat(6) {
+            check(policy.observe(token, sample(elapsed = 20_000L + it * 10_000L,
+                probe = "service", guarded = guarded)) == null)
+            check(policy.current(token) && policy.status == "probe_unavailable")
+        }
+        check(policy.observe(token, sample(elapsed = 71_000L, guarded = guarded)) == null)
+        check(policy.status == "probe_unavailable") // Too soon to count another sample.
+        check(policy.observe(token, sample(elapsed = 80_000L, guarded = guarded)) == null)
+        check(policy.status == "checking")
+        val change = policy.observe(token, sample(elapsed = 90_000L, guarded = guarded))
+        if (guarded) {
+            check(change?.toProfileId == "reserve") // All reserves are still untouched.
+        } else {
+            check(change == null && policy.status == "guard_required")
+        }
+    }
+    for ((condition, expected) in listOf("network" to "waiting_network",
+        "authority" to "authorization_required", "expiry" to "subscription_expired")) {
+        val policy = ManagedFailoverPolicy()
+        val token = policy.start("primary", "account-feed")
+        check(policy.observe(token, sample(probe = "service")) == null)
+        check(policy.observe(token, sample(elapsed = 20_000L, probe = "service",
+            network = condition != "network", authorized = condition != "authority",
+            expires = if (condition == "expiry") 100 else 1_000)) == null)
+        check(policy.status == expected) // A service reply never hides lost authority.
+    }
+    val policy = ManagedFailoverPolicy()
+    val stale = policy.start("primary", "account-feed")
+    policy.stop()
+    val current = policy.start("reserve", "account-feed")
+    check(policy.observe(stale, sample(probe = "service")) == null)
+    check(policy.current(current) && policy.status == "checking")
+    check(policy.observe(current, sample(profile = "reserve", probe = "ok")) == null)
+    check(policy.status == "ready")
+}
+
 private fun stopAndNewIntentInvalidateLateResults() {
     val policy = ManagedFailoverPolicy()
     val first = policy.start("primary", "account-feed")
@@ -198,6 +241,7 @@ fun main() {
     cacheIsABoundedLease()
     twoFailuresAndGuardAreRequired()
     lossOfAuthorityOrNetworkDoesNotChangeNodes()
+    unavailableProbeServiceDoesNotSpendReserves()
     stopAndNewIntentInvalidateLateResults()
     deferredPreflightDoesNotConsumeReserve()
     blockingActivationCannotOutliveItsAuthority()

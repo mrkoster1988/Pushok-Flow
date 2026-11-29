@@ -13,16 +13,20 @@ internal object ManagedWireGuardFeed {
     private val profileFields = setOf("id", "name", "protocol", "config")
     private val candidateFields = setOf("id", "version", "family", "address", "port")
 
-    fun parse(text: String): SubscriptionFeed.Parsed {
+    fun parse(text: String, endpointReceipt: ManagedEndpointReceipt? = null): SubscriptionFeed.Parsed {
         val document = Reader(text).document() as? Map<*, *> ?: invalid()
         // Other JSON formats remain unsupported imports. A document declaring our
         // schema must satisfy the exact contract; missing fields are not defaults.
         if (!document.containsKey("schema")) unsupported()
         val schema = document["schema"] as? String ?: invalid()
         if (schema != SCHEMA) unsupported()
-        if (document.keys != fields) invalid()
         val version = integer(document["version"])
-        if (version !in 1L..2L) unsupported()
+        if (version !in 1L..3L) unsupported()
+        if (document.keys != if (version == 3L) fields + setOf("generated_at", "request_nonce") else fields) invalid()
+        val generatedAt = if (version == 3L) integer(document["generated_at"]).also {
+            if (it !in 1..(SubscriptionPolicy.MAX_TIMESTAMP_MS / 1000)) invalid()
+        } * 1000 else null
+        val requestNonce = if (version == 3L) document["request_nonce"] as? String ?: invalid() else null
         val revision = integer(document["revision"])
         val state = document["state"] as? String ?: invalid()
         val expiry = integer(document["expires_at"])
@@ -31,7 +35,11 @@ internal object ManagedWireGuardFeed {
         if (profiles.size > ProfileCatalogStore.MAX_PROFILES) invalid()
         val entries = profiles.map { item ->
             val value = item as? Map<*, *> ?: invalid()
-            val expectedFields = if (version == 2L) profileFields + "endpoint_candidates" else profileFields
+            val expectedFields = when (version) {
+                3L -> profileFields + setOf("endpoint_candidates", "endpoint_candidates_valid_until")
+                2L -> profileFields + "endpoint_candidates"
+                else -> profileFields
+            }
             if (value.keys != expectedFields || value["protocol"] != "wireguard") invalid()
             val candidates = if (version == 1L) emptyList() else {
                 val values = value["endpoint_candidates"] as? List<*> ?: invalid()
@@ -46,12 +54,20 @@ internal object ManagedWireGuardFeed {
                         family.toInt(), item["address"] as? String ?: invalid(), port.toInt())
                 }
             }
+            val validUntil = if (version == 3L && value["endpoint_candidates_valid_until"] != null)
+                integer(value["endpoint_candidates_valid_until"]).also {
+                    if (it !in 1..(SubscriptionPolicy.MAX_TIMESTAMP_MS / 1000)) invalid()
+                } * 1000 else null
             SubscriptionFeed.Entry(value["name"] as? String ?: invalid(),
-                value["config"] as? String ?: invalid(), value["id"] as? String ?: invalid(), candidates)
+                value["config"] as? String ?: invalid(), value["id"] as? String ?: invalid(), candidates, validUntil)
         }
         return SubscriptionFeed.Parsed(entries, null, expiry * 1000, null, null,
-            format = if (version == 1L) SubscriptionFeed.MANAGED_WIREGUARD_FORMAT
-                else SubscriptionFeed.MANAGED_WIREGUARD_V2_FORMAT, state = state, revision = revision)
+            format = when (version) {
+                1L -> SubscriptionFeed.MANAGED_WIREGUARD_FORMAT
+                2L -> SubscriptionFeed.MANAGED_WIREGUARD_V2_FORMAT
+                else -> SubscriptionFeed.MANAGED_WIREGUARD_V3_FORMAT
+            }, state = state, revision = revision, generatedAt = generatedAt,
+            endpointReceipt = endpointReceipt, requestNonce = requestNonce)
             .also(::validate)
     }
 
@@ -65,10 +81,24 @@ internal object ManagedWireGuardFeed {
             feed.title != null || feed.usedBytes != null || feed.totalBytes != null ||
             (feed.state == "active" && feed.entries.size !in 1..ProfileCatalogStore.MAX_PROFILES) ||
             (feed.state != "active" && feed.entries.isNotEmpty())) invalid()
+        if (feed.format == SubscriptionFeed.MANAGED_WIREGUARD_V3_FORMAT) {
+            if (feed.generatedAt == null || feed.generatedAt !in 1..SubscriptionPolicy.MAX_TIMESTAMP_MS ||
+                feed.generatedAt % 1000 != 0L || !ManagedEndpointReceipt.validNonce(feed.requestNonce) ||
+                (feed.endpointReceipt != null && feed.endpointReceipt.nonce != feed.requestNonce)) invalid()
+        } else if (feed.generatedAt != null || feed.requestNonce != null) invalid()
+        if (feed.endpointReceipt?.valid() == false) invalid()
         val ids = mutableSetOf<String>()
         val configurations = mutableSetOf<Identity>()
         for (entry in feed.entries) {
             if (feed.format == SubscriptionFeed.MANAGED_WIREGUARD_FORMAT && entry.endpointCandidates.isNotEmpty()) invalid()
+            if (feed.format == SubscriptionFeed.MANAGED_WIREGUARD_V3_FORMAT) {
+                val until = entry.endpointCandidatesValidUntil
+                if (entry.endpointCandidates.isEmpty()) {
+                    if (until != null) invalid()
+                } else if (entry.endpointCandidates.size != 2 || entry.endpointCandidates.first().id != "primary" ||
+                    until == null || until % 1000 != 0L || until <= feed.generatedAt!! ||
+                    until > feed.expiresAt || until - feed.generatedAt > ManagedEndpointLease.MAX_VALIDITY_MS) invalid()
+            } else if (entry.endpointCandidatesValidUntil != null) invalid()
             val providerId = entry.providerId ?: invalid()
             if (!SubscriptionFeed.validProviderId(providerId) || !ids.add(providerId)) invalid()
             try {

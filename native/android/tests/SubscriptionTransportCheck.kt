@@ -80,7 +80,7 @@ private class AsyncResult<T>(action: () -> T) {
 
 private fun checkUncooperativeSubscriptionTransport() {
     // The open hook also represents a second DNS lookup inside URLConnection.
-    for ((stage, cancel) in listOf("dns" to false, "dns" to true, "open" to false,
+    for ((stage, cancel) in listOf("clock" to false, "clock" to true, "dns" to false, "dns" to true, "open" to false,
         "headers" to false, "read" to false, "disconnect" to true)) {
         val entered = CountDownLatch(1)
         val release = CountDownLatch(1)
@@ -118,6 +118,10 @@ private fun checkUncooperativeSubscriptionTransport() {
             },
             elapsedMs = ticks::get,
             network = pool,
+            endpointClock = {
+                if (stage == "clock") blockedPlatformCall(entered, release)
+                ManagedEndpointClockSample("boot:10", ticks.get())
+            },
         )
         val task = AsyncResult { client.fetch("https://subscription.example.org/synthetic") }
         try {
@@ -134,7 +138,7 @@ private fun checkUncooperativeSubscriptionTransport() {
                 "$stage did not return the fixed $expected code before platform release"
             }
             check(release.count == 1L && workerFinished.count == 1L)
-            if (stage == "dns") check(opens.get() == 0) { "Cancelled DNS must not reach HTTP" }
+            if (stage in setOf("clock", "dns")) check(opens.get() == 0) { "Cancelled preflight must not reach HTTP" }
         } finally {
             release.countDown()
             await(workerFinished, "$stage worker did not finish after release")
@@ -454,8 +458,41 @@ fun main() {
     check(response.title == "Pushok" && response.userInfo == "expire=1900000000")
     check(seen.single().closed && !seen.single().instanceFollowRedirects)
     check(seen.single().getRequestProperty("Accept-Encoding") == "identity")
-    check(seen.single().getRequestProperty("X-Pushok-Flow-Feed-Version") == "2")
+    check(seen.single().getRequestProperty("X-Pushok-Flow-Feed-Version") == "3")
     check(seen.single().getRequestProperty("Authorization") == null)
+    check(!seen.single().useCaches && seen.single().getRequestProperty("Cache-Control") == "no-cache")
+
+    val negotiated = mutableListOf<TestConnection>()
+    var proofElapsed = 30_000L
+    var receiptReads = 0
+    val compatible = SubscriptionDownloader(resolve = publicDns, open = { url ->
+        proofElapsed += 1_000
+        TestConnection(url, status = when (negotiated.size) { 0 -> 302; 1 -> 406; else -> 200 },
+            headers = if (negotiated.isEmpty()) mapOf("Location" to "/final") else emptyMap())
+            .also(negotiated::add)
+    }, elapsedMs = { proofElapsed },
+        endpointClock = { receiptReads++; ManagedEndpointClockSample("boot:3", proofElapsed) })
+    val compatibleResponse = compatible.fetch(source)
+    check(negotiated.map { it.getRequestProperty("X-Pushok-Flow-Feed-Version") } == listOf("3", "3", "2"))
+    check(negotiated.all { it.closed && !it.useCaches })
+    check(compatibleResponse.endpointReceipt!!.clock!!.elapsedMs == 30_000L && receiptReads == 1)
+    val nonce = compatibleResponse.endpointReceipt.nonce
+    check(ManagedEndpointReceipt.validNonce(nonce))
+    check(negotiated.take(2).all { it.getRequestProperty("X-Pushok-Flow-Request-Nonce") == nonce })
+    check(negotiated.last().getRequestProperty("X-Pushok-Flow-Request-Nonce") == null)
+    check(compatible.fetch(source).endpointReceipt!!.nonce != nonce)
+    for (foreignClock in listOf(29_999L, 100_000L)) {
+        val mismatchedClock = SubscriptionDownloader(resolve = publicDns, open = { TestConnection(it) },
+            elapsedMs = { 30_000L }, endpointClock = { ManagedEndpointClockSample("boot:3", foreignClock) })
+        check(mismatchedClock.fetch(source).endpointReceipt!!.clock == null)
+    }
+    // Repeated 406 is a bounded compatibility failure, never a silent v1 retry.
+    var unsupportedRequests = 0
+    val unsupported = SubscriptionDownloader(resolve = publicDns, open = {
+        unsupportedRequests++; TestConnection(it, status = 406)
+    })
+    expectCode("SUBSCRIPTION_NETWORK_ERROR") { unsupported.fetch(source) }
+    check(unsupportedRequests == 2)
 
     var opened = 0
     val internalDns = SubscriptionDownloader(resolve = {

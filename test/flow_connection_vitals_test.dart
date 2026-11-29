@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:pushok_flow/design/pushok_theme.dart';
 import 'package:pushok_flow/platform/subscriptions.dart';
 import 'package:pushok_flow/platform/tunnel_diagnostics.dart';
 import 'package:pushok_flow/platform/wireguard_profiles.dart';
@@ -111,6 +112,25 @@ void main() {
     expect(find.textContaining('Системная защита'), findsOneWidget);
     expect(find.text('Статус: отключено'), findsNothing);
     expect(find.text('Подключено'), findsNothing);
+  });
+  testWidgets('A busy probe service is a neutral notice while the tunnel stays enabled', (tester) async {
+    const diagnostics = TunnelDiagnostics(isKnown: true, connected: true,
+        managedRecovery: 'probe_unavailable');
+    await tester.pumpWidget(_screen(_lease('active', 4102444800000),
+      diagnostics: diagnostics, diagnosticsCurrent: true, confirmedConnected: true));
+    expect(find.text('Туннель включён'), findsOneWidget);
+    expect(find.text('Связь не подтверждена'), findsNothing);
+    expect(find.text('Статус: отключено'), findsNothing);
+    final notice = tester.widget<Text>(find.byKey(const Key('managed_recovery_notice')));
+    expect(notice.data, 'Проверка связи временно недоступна. Повторим её автоматически.');
+    expect(notice.style?.color, PushokPalette.muted);
+    final state = tester.widget<PushokStatusChip>(find.byKey(const Key('home_connection_state')));
+    expect(state.color, PushokPalette.mint);
+
+    await tester.pumpWidget(_screen(_lease('active', 4102444800000),
+      diagnostics: diagnostics, confirmedConnected: true));
+    expect(find.byKey(const Key('managed_recovery_notice')), findsNothing);
+    expect(find.text('Статус уточняется'), findsOneWidget);
   });
   testWidgets('Revoked WireGuard access is not mislabelled expired', (tester) async {
     final expiry = (DateTime.now().millisecondsSinceEpoch ~/ 1000 + 86400) * 1000;

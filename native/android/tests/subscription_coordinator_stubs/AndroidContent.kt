@@ -1,10 +1,12 @@
 package android.content
 open class Context {
     open val applicationContext: Context get() = this
+    val contentResolver = ContentResolver()
     val preferences = Preferences()
     fun getSharedPreferences(name: String, mode: Int) = preferences
     companion object { const val MODE_PRIVATE = 0 }
 }
+class ContentResolver
 class Intent(val action: String, val uri: android.net.Uri) {
     companion object { const val ACTION_VIEW = "android.intent.action.VIEW" }
 }

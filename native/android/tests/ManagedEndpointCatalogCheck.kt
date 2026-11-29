@@ -9,11 +9,15 @@ private val endpointConfig = "[Interface]\n" +
     "AllowedIPs = 0.0.0.0/0, ::/0\nEndpoint = vpn.example.invalid:51820\n"
 
 private fun endpointFeed(version: Int, revision: Long, candidates: List<ManagedEndpointCandidate> = emptyList(),
-    state: String = "active", expiresAt: Long = 10_000) = SubscriptionFeed.Parsed(
-    if (state == "active") listOf(SubscriptionFeed.Entry("Device", endpointConfig, "provider-profile", candidates))
+    state: String = "active", expiresAt: Long = 10_000, generatedAt: Long? = null,
+    validUntil: Long? = null, receipt: ManagedEndpointReceipt? = null) = SubscriptionFeed.Parsed(
+    if (state == "active") listOf(SubscriptionFeed.Entry("Device", endpointConfig, "provider-profile", candidates, validUntil))
         else emptyList(), null, expiresAt, null, null,
-    format = if (version == 1) SubscriptionFeed.MANAGED_WIREGUARD_FORMAT else SubscriptionFeed.MANAGED_WIREGUARD_V2_FORMAT,
-    state = state, revision = revision)
+    format = when (version) { 1 -> SubscriptionFeed.MANAGED_WIREGUARD_FORMAT
+        2 -> SubscriptionFeed.MANAGED_WIREGUARD_V2_FORMAT
+        else -> SubscriptionFeed.MANAGED_WIREGUARD_V3_FORMAT },
+    state = state, revision = revision, generatedAt = generatedAt, endpointReceipt = receipt,
+    requestNonce = if (version == 3) receipt?.nonce ?: "a".repeat(32) else null)
 
 private class EndpointCatalogFixture {
     private var ciphertext: String? = null
@@ -106,8 +110,57 @@ private fun v2RetainsEntitlementAndAtomicValidation() {
     check(store.subscriptionRecords().isEmpty())
 }
 
+private fun v3RefreshKeepsIdentityAndDoesNotConfuseProofWithEntitlement() {
+    val fixture = EndpointCatalogFixture()
+    val store = fixture.store
+    val candidates = listOf(candidate4, candidate6)
+    val subscription = store.importSubscription("Managed", endpointUrl, endpointFeed(2, 800, candidates), 1)
+    val selected = store.metadata()["activeProfileId"] as String
+    check(store.endpointLease(selected, endpointConfig) == null) // v2 lacks a bounded proof
+    fun fresh(revision: Long = 1, receivedAt: Long = 100_000, generatedAt: Long = 1_000,
+        validUntil: Long = 9_000, choices: List<ManagedEndpointCandidate> = candidates,
+        nonce: String = "a".repeat(32)) =
+        endpointFeed(3, revision, choices, generatedAt = generatedAt, validUntil = validUntil,
+            receipt = ManagedEndpointReceipt(ManagedEndpointClockSample("boot:15", receivedAt), nonce))
+    store.refreshSubscription(subscription, endpointUrl, fresh(), 2)
+    val first = checkNotNull(store.endpointLease(selected, endpointConfig))
+    check(store.metadata()["activeProfileId"] == selected && store.load() == endpointConfig)
+    check(store.subscriptionRecords().single().revision == 1L)
+    check(first.fresh(ManagedEndpointClockSample("boot:15", 106_999)))
+    check(!first.fresh(ManagedEndpointClockSample("boot:15", 107_000)))
+    // Wall time jumps, metadata expiry and a reboot never revoke the paid profile.
+    fixture.now = 1
+    check(store.load() == endpointConfig)
+    store.validateActive(selected, endpointConfig, candidates)
+    check(!first.fresh(ManagedEndpointClockSample("boot:16", 102_000)))
+    val writes = fixture.writes
+    rejectsEndpoint("SUBSCRIPTION_INVALID") {
+        store.refreshSubscription(subscription, endpointUrl, fresh(choices = listOf(candidate4, candidate6.copy(version = 3))), 3)
+    }
+    rejectsEndpoint("SUBSCRIPTION_INVALID") {
+        store.refreshSubscription(subscription, endpointUrl, endpointFeed(2, SubscriptionFeed.MAX_REVISION, candidates), 3)
+    }
+    check(fixture.writes == writes && store.endpointLease(selected, endpointConfig) == first)
+    store.refreshSubscription(subscription, endpointUrl,
+        fresh(receivedAt = 104_000, generatedAt = 5_000, validUntil = 10_000, nonce = "b".repeat(32)), 3)
+    val refreshed = checkNotNull(store.endpointLease(selected, endpointConfig))
+    check(refreshed.validUntilElapsedMs == 108_000L)
+    check(store.metadata()["activeProfileId"] == selected && store.subscriptionRecords().single().revision == 1L)
+    check(fixture.writes == writes + 1) // profile + receipt is one atomic catalog replacement
+    // A v3 document without an HTTPS receipt stays usable offline but cannot mint a proof.
+    store.refreshSubscription(subscription, endpointUrl,
+        endpointFeed(3, 1, candidates, generatedAt = 5_000, validUntil = 10_000), 4)
+    check(store.endpointLease(selected, endpointConfig) == null && store.load() == endpointConfig)
+    val direct = EndpointCatalogFixture()
+    val directId = direct.store.importSubscription("Managed", endpointUrl, endpointFeed(1, 900), 1)
+    val directSelected = direct.store.metadata()["activeProfileId"]
+    direct.store.refreshSubscription(directId, endpointUrl, fresh(), 2)
+    check(direct.store.metadata()["activeProfileId"] == directSelected)
+}
+
 fun main() {
     migrateWithoutLosingIdentityAndFenceDowngrades()
     v2RetainsEntitlementAndAtomicValidation()
+    v3RefreshKeepsIdentityAndDoesNotConfuseProofWithEntitlement()
     println("Shipping managed catalog: one-way v2 migration, independent revisions, endpoint equality, identity and entitlement fences passed")
 }

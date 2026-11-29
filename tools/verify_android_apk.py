@@ -8,8 +8,10 @@ import os
 import shutil
 import re
 import zipfile
+import zlib
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fetch_xray_android import verify_elf_16k
+from native_elf import MAX_NATIVE_LIBRARY_BYTES, NativeElfInfo, verify_native_elf
 
 
 QR_IMPORT_VERSION_CODE = 35
@@ -22,6 +24,8 @@ ABI_VARIANT_VERSION_CODE = 40
 FOREGROUND_DOWNLOAD_VERSION_CODE = 44
 XRAY_NETWORK_HANDOVER_VERSION_CODE = 47
 NATIVE_ABIS = ('arm64-v8a', 'armeabi-v7a', 'x86_64')
+MAX_NATIVE_LIBRARIES = 128
+MAX_NATIVE_TOTAL_BYTES = 512 * 1024 * 1024
 REQUIRED_NATIVE_LIBRARIES = (
     'libflutter.so', 'libapp.so', 'libgojni.so',
     'libwg-go.so', 'libwg.so', 'libwg-quick.so',
@@ -261,6 +265,15 @@ def check_apk(path: Path, aapt: str | None = None, expected_abi: str | None = No
         else:
             check_compact_native_packaging(path, manifest.stdout, expected_abi)
         print('APK compressed native libraries, exact expected ABIs and extraction flag verified')
+    if version_code >= 65:
+        native = check_native_elf_libraries(path, expected_abi)
+        checked = sum(info.bits == 64 for info in native.values())
+        if checked:
+            print(f'APK 64-bit native ELF LOAD 16 KiB and GNU_RELRO checks passed: {checked} libraries')
+        for name, info in native.items():
+            if info.bits == 32:
+                print(f'APK 32-bit ELF inventory (16 KiB not required): {name}; '
+                      f'minimum LOAD alignment={info.minimum_load_alignment}')
     print('APK package, INTERNET and WireGuard VPN service checks passed')
 
 
@@ -407,6 +420,59 @@ def check_xray_libraries(path: Path, expected_abi: str | None = None) -> None:
             except KeyError as error: raise ValueError('Xray redistribution notice missing from APK') from error
             if not notice:
                 raise ValueError('Empty Xray redistribution notice')
+
+
+def check_native_elf_libraries(path: Path, expected_abi: str | None = None) -> dict[str, NativeElfInfo]:
+    """Read every native entry once, with explicit decompression and inventory bounds.
+
+    This also runs on JIT debug builds, without requiring AOT libapp.so or
+    compressed packaging. Release completeness/extraction remain separate gates.
+    """
+    abis = set(expected_native_abis(expected_abi))
+    results = {}
+    try:
+        with zipfile.ZipFile(path) as apk:
+            entries = apk.infolist()
+            if len({item.filename for item in entries}) != len(entries):
+                raise ValueError('Duplicate APK ZIP entries are not supported')
+            native = [item for item in entries
+                      if item.filename.startswith('lib/') and item.filename.endswith('.so')]
+            if not 1 <= len(native) <= MAX_NATIVE_LIBRARIES:
+                raise ValueError('Missing or excessive native ELF library inventory')
+            actual_abis = set()
+            total = 0
+            # Reject unsafe metadata before opening/decompressing any entry.
+            for item in native:
+                parts = item.filename.split('/')
+                if len(parts) != 3 or not parts[1] or not parts[2]:
+                    raise ValueError('Unexpected native library path: ' + item.filename)
+                actual_abis.add(parts[1])
+                if item.flag_bits & 1:
+                    raise ValueError('Encrypted native libraries cannot be installed: ' + item.filename)
+                if item.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+                    raise ValueError('Unsupported native library ZIP compression: ' + item.filename)
+                if not 0 < item.file_size <= MAX_NATIVE_LIBRARY_BYTES or item.compress_size <= 0:
+                    raise ValueError('Empty or oversized native ELF library: ' + item.filename)
+                total += item.file_size
+            if total > MAX_NATIVE_TOTAL_BYTES:
+                raise ValueError('Native ELF inventory exceeds total decompression limit')
+            if actual_abis != abis:
+                raise ValueError('APK native ABI set differs from the explicitly expected architectures: '
+                                 + 'expected=' + ','.join(sorted(abis))
+                                 + '; actual=' + ','.join(sorted(actual_abis)))
+            for item in sorted(native, key=lambda entry: entry.filename):
+                try:
+                    with apk.open(item) as source:
+                        data = source.read(item.file_size + 1)
+                    if len(data) != item.file_size:
+                        raise ValueError('Truncated native ELF ZIP entry')
+                    results[item.filename] = verify_native_elf(data, item.filename.split('/')[1])
+                    del data
+                except (ValueError, zipfile.BadZipFile, EOFError, zlib.error) as error:
+                    raise ValueError(f'{item.filename}: {error}') from error
+    except (zipfile.BadZipFile, zipfile.LargeZipFile, EOFError, zlib.error) as error:
+        raise ValueError(f'Invalid native ELF APK archive: {error}') from error
+    return results
 
 
 def check_compact_native_packaging(path: Path, tree: str, expected_abi: str | None = None, *, wireguard_only=False) -> None:

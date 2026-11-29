@@ -2,6 +2,7 @@ package shop.pushok.flow
 
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import java.net.InetAddress
 import java.net.Inet6Address
 import java.net.InetSocketAddress
@@ -46,10 +47,11 @@ fun main() {
         val wrongName = TlsFixture(fixtureDirectory, "wrong-name", "different.example")
         tlsChecks(valid, wrongName)
         inFlightChecks(valid)
+        answeredCleanupChecks(valid)
     } finally {
         fixtureDirectory.deleteRecursively()
     }
-    println("Tunnel internet dual-stack routes, pinned sockets, TLS identity and bounded cancellation checks passed")
+    println("Tunnel internet dual-stack routes, pinned sockets, TLS identity, service responses and bounded cancellation checks passed")
 }
 
 private fun policyChecks() {
@@ -88,6 +90,7 @@ private fun policyChecks() {
 private class RecordingNetworkFactory(
     private val localPort: Int = 1,
     private val failAddresses: Set<InetAddress> = emptySet(),
+    private val afterClose: () -> Unit = {},
 ) : SocketFactory() {
     val opened = AtomicInteger()
     val attempts = Collections.synchronizedList(mutableListOf<InetSocketAddress>())
@@ -105,7 +108,9 @@ private class RecordingNetworkFactory(
                 super.connect(InetSocketAddress(InetAddress.getLoopbackAddress(),
                     this@RecordingNetworkFactory.localPort), timeout)
             }
-            override fun close() { try { super.close() } finally { closed.countDown() } }
+            override fun close() {
+                try { super.close() } finally { closed.countDown(); afterClose() }
+            }
         }
     }
     override fun createSocket(host: String, port: Int): Socket = error("Unexpected second DNS lookup")
@@ -217,7 +222,7 @@ private class TlsServer(
                         request.set(buffer.toString("US-ASCII"))
                         requested.countDown()
                         releaseResponse?.await(3, TimeUnit.SECONDS)
-                        socket.outputStream.write(response.toByteArray(Charsets.US_ASCII))
+                        socket.outputStream.write(response.toByteArray(Charsets.ISO_8859_1))
                         socket.outputStream.flush()
                         return@use
                     }
@@ -263,15 +268,104 @@ private fun tlsChecks(valid: TlsFixture, wrongName: TlsFixture) {
             RecordingNetworkFactory(server.port)) == "https")
         check(server.request.get() == null) { "An untrusted certificate reached HTTP" }
     }
-    for (response in listOf("HTTP/1.1 302 Found\r\nLocation: https://other.example/\r\n\r\n",
-        "HTTP/1.1 200 " + "x".repeat(300) + "\r\n", "HTTP/1.1 2000 Wrong\r\n")) {
+    val serviceProbe = probe("http-service")
+    for (response in listOf(
+        "HTTP/1.1 100 Continue\r\n", "HTTP/1.1 101 Switching Protocols\r\n",
+        "HTTP/1.1 103 Early Hints\r\n", "HTTP/1.1 204 No Content\r\n",
+        "HTTP/1.1 206 Partial Content\r\n",
+        "HTTP/1.1 302 Found\r\nLocation: https://other.example/\r\n\r\n",
+        "HTTP/1.1 401 Unauthorized\r\n", "HTTP/1.1 403 Forbidden\r\n",
+        "HTTP/1.1 404 Not Found\r\n", "HTTP/1.1 408 Request Timeout\r\n",
+        "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 999999999999\r\n\r\n",
+        "HTTP/1.1 500 Internal Server Error\r\n", "HTTP/1.1 502 Bad Gateway\r\n",
+        "HTTP/1.1 503 Service Unavailable\r\n", "HTTP/1.1 504 Gateway Timeout\r\n",
+        "HTTP/1.1 503 Busy\tplease retry\r\n", "HTTP/1.1 429 Limited \u0080\u00ff\r\n",
+        "HTTP/1.1 599 Unrecognized Service Error\r\n", "HTTP/1.0 429\r\n",
+        "HTTP/1.1 429 " + "x".repeat(241) + "\r\n",
+    )) {
         TlsServer(valid, response).use { server ->
             val factory = RecordingNetworkFactory(server.port)
             val resolutions = AtomicInteger()
-            check(probe("http-status").check({ true }, v4Routes,
+            check(serviceProbe.check({ true }, dualRoutes,
+                { resolutions.incrementAndGet(); listOf(v4, v4Other, v6) }, factory,
+                valid.trustedClient.socketFactory) == "service")
+            check(resolutions.get() == 1 && factory.attempts.map { it.address } == listOf(v4)) {
+                "A service response retried another address or followed a redirect"
+            }
+            check(factory.closed.await(1, TimeUnit.SECONDS))
+        }
+    }
+    val malformedProbe = probe("http-malformed")
+    for (response in listOf(
+        "HTTP/1.1 200 " + "x".repeat(242) + "\r\n",
+        "HTTP/1.1 429 " + "x".repeat(242) + "\r\n",
+        "HTTP/1.1 2000 Wrong\r\n", "HTTP/1.1 099 Wrong\r\n",
+        "HTTP/1.1 600 Wrong\r\n", "HTTP/1.1 503 Wrong\n",
+        "HTTP/1.1 503 Wrong\rInjected\r\n", "HTTP/1.1 503 Wrong\u0000\r\n",
+        "HTTP/1.1 503 Wrong\u007f\r\n", "HTTP/1.1\t503 Wrong\r\n",
+        "HTTP/1.1 503", "HTTP/2.0 503 Unavailable\r\n",
+    )) {
+        TlsServer(valid, response).use { server ->
+            val factory = RecordingNetworkFactory(server.port)
+            val resolutions = AtomicInteger()
+            check(malformedProbe.check({ true }, v4Routes,
                 { resolutions.incrementAndGet(); listOf(v4) }, factory,
                 valid.trustedClient.socketFactory) == "https")
             check(resolutions.get() == 1 && factory.attempts.size == 1)
+        }
+    }
+}
+
+private fun answeredCleanupChecks(fixture: TlsFixture) {
+    for ((status, expected) in listOf("200 OK" to "ok", "503 Service Unavailable" to "service")) {
+        TlsServer(fixture, "HTTP/1.1 $status\r\n").use { server ->
+            val factory = RecordingNetworkFactory(server.port, afterClose = { throw IOException() })
+            check(probe("answered-close-error").check({ true }, dualRoutes,
+                { listOf(v4, v6) }, factory, fixture.trustedClient.socketFactory) == expected)
+            check(factory.attempts.map { it.address } == listOf(v4))
+        }
+    }
+    // A provider's close() can ignore interruption. The HTTP observation must
+    // survive that caller deadline, but not an ownership change during cleanup.
+    for ((status, expected) in listOf("200 OK" to "ok", "429 Too Many Requests" to "service")) {
+        for (loseOwnership in listOf(false, true)) {
+            val closing = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            val complete = CountDownLatch(1)
+            val workFinished = CountDownLatch(1)
+            val owned = AtomicBoolean(true)
+            val answer = AtomicReference<String>()
+            val pool = BoundedNetworkPool("answered-close", workers = 1,
+                afterCompletion = { workFinished.countDown() })
+            TlsServer(fixture, "HTTP/1.1 $status\r\n").use { server ->
+                val factory = RecordingNetworkFactory(server.port, afterClose = {
+                    closing.countDown()
+                    while (true) {
+                        try { release.await(); break } catch (_: InterruptedException) { }
+                    }
+                })
+                val worker = Thread {
+                    answer.set(TunnelInternetProbe(pool).check(owned::get, dualRoutes,
+                        { listOf(v4, v6) }, factory, fixture.trustedClient.socketFactory,
+                        timeoutMs = if (loseOwnership) 3_000L else 1_000L))
+                    complete.countDown()
+                }.apply { isDaemon = true; start() }
+                try {
+                    check(closing.await(2, TimeUnit.SECONDS))
+                    if (loseOwnership) owned.set(false)
+                    check(complete.await(2, TimeUnit.SECONDS)) { "Cleanup blocked the probe caller" }
+                    check(answer.get() == if (loseOwnership) "unknown" else expected)
+                    check(factory.attempts.map { it.address } == listOf(v4))
+                    // Cleanup still holds the fixed admission permit; no late second
+                    // request is allowed while the abandoned worker is finishing.
+                    check(TunnelInternetProbe(pool).check({ true }, v4Routes,
+                        { error("Busy cleanup must not admit another DNS call") }, factory) == "unknown")
+                } finally {
+                    release.countDown()
+                    worker.join(2_000)
+                    check(workFinished.await(2, TimeUnit.SECONDS))
+                }
+            }
         }
     }
 }

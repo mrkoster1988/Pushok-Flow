@@ -6,6 +6,7 @@ import java.net.URI
 import java.net.URL
 import java.security.cert.CertificateException
 import java.security.cert.CertPathValidatorException
+import java.security.SecureRandom
 import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLHandshakeException
@@ -17,14 +18,17 @@ class SubscriptionDownloader internal constructor(
     private val open: (URL) -> HttpsURLConnection,
     private val elapsedMs: () -> Long,
     private val network: BoundedNetworkPool,
+    private val endpointClock: () -> ManagedEndpointClockSample? = { null },
 ) {
     constructor(
         resolve: (String) -> Array<InetAddress> = InetAddress::getAllByName,
         open: (URL) -> HttpsURLConnection = { it.openConnection() as HttpsURLConnection },
         elapsedMs: () -> Long = { System.nanoTime() / 1_000_000L },
-    ) : this(resolve, open, elapsedMs, sharedNetwork)
+        endpointClock: () -> ManagedEndpointClockSample? = { null },
+    ) : this(resolve, open, elapsedMs, sharedNetwork, endpointClock)
 
-    class Response(val body: ByteArray, val userInfo: String?, val title: String?) {
+    class Response(val body: ByteArray, val userInfo: String?, val title: String?,
+        val endpointReceipt: ManagedEndpointReceipt? = null) {
         override fun toString() = "SubscriptionResponse(redacted)"
     }
 
@@ -34,6 +38,7 @@ class SubscriptionDownloader internal constructor(
         // Shared across Activity recreation. A non-cooperative resolver/transport
         // occupies one of these fixed slots until the underlying call really ends.
         private val sharedNetwork = BoundedNetworkPool("pushok-subscription")
+        private val random by lazy { SecureRandom() }
     }
 
     fun cancel() {
@@ -46,12 +51,29 @@ class SubscriptionDownloader internal constructor(
     /** Bound the entire DNS/connect/body operation, including non-cooperative transports. */
     fun fetchWithin(rawUrl: String, timeoutMs: Long, ensureActive: () -> Unit = {}): Response {
         require(timeoutMs in 1..40_000L)
-        val call = network.newCall<Response>(elapsedMs() + timeoutMs, elapsedMs) { it.body.fill(0) }
+        val startedElapsedMs = elapsedMs()
+        val call = network.newCall<Response>(startedElapsedMs + timeoutMs, elapsedMs) { it.body.fill(0) }
         if (!activeCall.compareAndSet(null, call)) throw SubscriptionFailure("SUBSCRIPTION_BUSY")
         try {
             // Includes the resolver and URLConnection's own DNS/connect/header/body
             // work. Socket timeouts alone cannot bound all platform implementations.
-            return call.run(ensureActive) { fetchRemote(rawUrl, it) }
+            return call.run(ensureActive) {
+                it.check()
+                val nonce = ByteArray(16).also(random::nextBytes).joinToString("") { byte ->
+                    (byte.toInt() and 255).toString(16).padStart(2, '0')
+                }
+                // Boot epoch discovery may involve Android IPC. Keep it on the same
+                // bounded worker, but retain the earlier request-start clock anchor.
+                val sample = endpointClock()
+                val sampledElapsedMs = elapsedMs()
+                // Clock callbacks must share a base (Android uses elapsedRealtime for
+                // both). Fail closed if a fixture/OEM adapter returns another clock.
+                val clock = sample?.takeIf { candidate -> candidate.valid() &&
+                    candidate.elapsedMs in startedElapsedMs..sampledElapsedMs
+                }?.let { candidate -> ManagedEndpointClockSample(candidate.epoch, startedElapsedMs) }
+                it.check()
+                fetchRemote(rawUrl, it, ManagedEndpointReceipt(clock, nonce))
+            }
         } catch (failure: BoundedNetworkFailure) {
             throw SubscriptionFailure(when (failure.kind) {
                 BoundedNetworkFailure.Kind.CANCELLED -> "SUBSCRIPTION_INTERRUPTED"
@@ -84,9 +106,14 @@ class SubscriptionDownloader internal constructor(
         return false
     }
 
-    private fun fetchRemote(rawUrl: String, call: BoundedNetworkCall<Response>): Response {
+    private fun fetchRemote(rawUrl: String, call: BoundedNetworkCall<Response>,
+        receipt: ManagedEndpointReceipt): Response {
         var url = SubscriptionPolicy.normalizeUrl(rawUrl)
-        for (redirect in 0..3) {
+        var requestedVersion = "3"
+        var redirects = 0
+        // At most three redirects and one explicit unsupported-version fallback.
+        // Neither operation creates a new request-start freshness anchor or deadline.
+        for (attempt in 0..4) {
             call.check()
             val parsed = URI(url)
             val addresses = resolve(parsed.host)
@@ -105,14 +132,19 @@ class SubscriptionDownloader internal constructor(
                 current.readTimeout = call.timeout()
                 current.useCaches = false
                 current.setRequestProperty("Accept", "text/plain, application/json, application/octet-stream;q=0.9")
-                current.setRequestProperty("X-Pushok-Flow-Feed-Version", "2")
+                current.setRequestProperty("X-Pushok-Flow-Feed-Version", requestedVersion)
+                if (requestedVersion == "3") current.setRequestProperty("X-Pushok-Flow-Request-Nonce", receipt.nonce)
                 current.setRequestProperty("Accept-Encoding", "identity")
                 current.setRequestProperty("Cache-Control", "no-cache")
                 current.setRequestProperty("User-Agent", "Pushok-Flow-Subscriptions")
                 val status = current.responseCode
                 call.check()
+                if (status == 406 && requestedVersion == "3") {
+                    requestedVersion = "2"
+                    continue
+                }
                 if (status in setOf(301, 302, 303, 307, 308)) {
-                    if (redirect == 3) throw SubscriptionFailure("SUBSCRIPTION_NETWORK_ERROR")
+                    if (redirects++ == 3) throw SubscriptionFailure("SUBSCRIPTION_NETWORK_ERROR")
                     val location = current.getHeaderField("Location")
                         ?: throw SubscriptionFailure("SUBSCRIPTION_NETWORK_ERROR")
                     if (location.length > SubscriptionLinks.MAX_LINK_LENGTH) {
@@ -151,7 +183,7 @@ class SubscriptionDownloader internal constructor(
                 }
                 try {
                     call.check()
-                    return Response(body, userInfo, title)
+                    return Response(body, userInfo, title, receipt)
                 } catch (failure: Throwable) {
                     body.fill(0)
                     throw failure

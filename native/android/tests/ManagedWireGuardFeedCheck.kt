@@ -113,7 +113,7 @@ private fun exactEnvelopeAndStrictJson() {
     rejects { parse(document(profiles = "[" + entry().replace("\"protocol\":\"wireguard\",", "") + "]")) }
     rejects { parse(document(profiles = "[" + entry().replace("\"wireguard\"", "\"vless\"") + "]")) }
     rejects { parse(document(profiles = "[" + entry().replace("\"wireguard\"", "\"WIREGUARD\"") + "]")) }
-    for (version in listOf("3", "0", "9007199254740991")) rejects("SUBSCRIPTION_UNSUPPORTED") {
+    for (version in listOf("4", "0", "9007199254740991")) rejects("SUBSCRIPTION_UNSUPPORTED") {
         parse(document(version = version))
     }
     for (version in listOf("\"1\"", "1.0", "1e0", "true", "null")) rejects { parse(document(version = version)) }
@@ -143,6 +143,40 @@ private fun exactEnvelopeAndStrictJson() {
     val escapedName = entry().replace(quote("Дом 🐈"), "\"\\u0414\\u043e\\u043c \\ud83d\\udc08\"")
     check(parse(document(profiles = "[$escapedName]")).entries.single().name == "Дом 🐈")
     rejects { SubscriptionFeed.parse(byteArrayOf('{'.code.toByte(), 0xc3.toByte(), 0x28)) }
+}
+
+private fun versionThreeFreshnessIsExplicitAndBounded() {
+    val ipv4 = "{\"id\":\"primary\",\"version\":1,\"family\":4,\"address\":\"8.8.8.8\",\"port\":51820}"
+    val ipv6 = "{\"id\":\"alternate\",\"version\":1,\"family\":6,\"address\":\"2606:4700:4700::1111\",\"port\":51820}"
+    fun v3(until: String = "1700000179", candidates: String = "[$ipv4,$ipv6]", generated: String = "1700000000") =
+        document(version = "3", profiles = "[" + entry().dropLast(1) +
+            ",\"endpoint_candidates\":$candidates,\"endpoint_candidates_valid_until\":$until}]")
+            .dropLast(1) + ",\"generated_at\":$generated,\"request_nonce\":\"${"a".repeat(32)}\"}"
+    val receipt = ManagedEndpointReceipt(ManagedEndpointClockSample("boot:7", 42_000), "a".repeat(32))
+    val parsed = SubscriptionFeed.parse(v3().toByteArray(), endpointReceipt = receipt)
+    check(parsed.format == SubscriptionFeed.MANAGED_WIREGUARD_V3_FORMAT)
+    check(parsed.generatedAt == 1_700_000_000_000L && parsed.endpointReceipt === receipt)
+    check(parsed.entries.single().endpointCandidatesValidUntil == 1_700_000_179_000L)
+    check(parse(v3("null", "[]")).entries.single().endpointCandidates.isEmpty())
+    for (until in listOf("1700000000", "1699999999", "1700000181", "null", "\"1700000179\"", "1700000179.0"))
+        rejects { parse(v3(until)) }
+    for (generated in listOf("0", "null", "\"1700000000\"", "1700000000.0", "253402300800"))
+        rejects { parse(v3(generated = generated)) }
+    rejects { parse(v3(candidates = "[]")) }
+    rejects { parse(v3(candidates = "[$ipv6]")) }
+    rejects { parse(v3().replace("\"version\":3", "\"version\":2")) }
+    rejects { parse(document(version = "3")) }
+    rejects { parse(v3().replace("\"endpoint_candidates_valid_until\":1700000179", "\"endpoint_candidates_valid_until\":1700000179,\"endpoint_candidates_valid_until\":1700000179")) }
+    check(parse(v3()).endpointReceipt == null) // importing a document cannot mint a network receipt
+    val oldBody = v3().toByteArray()
+    val replayReceipt = ManagedEndpointReceipt(ManagedEndpointClockSample("boot:7", 500_000), "b".repeat(32))
+    rejects { SubscriptionFeed.parse(oldBody, endpointReceipt = replayReceipt) }
+    // A fresh live body can renew proof at the same semantic revision; the nonce is not content identity.
+    val renewed = SubscriptionFeed.parse(v3().replace("a".repeat(32), "b".repeat(32)).toByteArray(),
+        endpointReceipt = replayReceipt)
+    check(renewed.revision == parsed.revision && renewed.endpointReceipt === replayReceipt)
+    for (nonce in listOf("", "a".repeat(31), "A".repeat(32), "g".repeat(32)))
+        rejects { parse(v3().replace("a".repeat(32), nonce)) }
 }
 
 private fun entriesAndEffectiveDuplicates() {
@@ -323,6 +357,7 @@ private fun versionTwoCandidatesAreStrictAndPrivate() {
 }
 
 fun main() {
+    versionThreeFreshnessIsExplicitAndBounded()
     statesAndBounds()
     exactEnvelopeAndStrictJson()
     entriesAndEffectiveDuplicates()

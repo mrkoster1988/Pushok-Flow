@@ -22,4 +22,8 @@ class Handler(looper: Looper) {
     }
 }
 
-object SystemClock { fun elapsedRealtime(): Long = System.nanoTime() / 1000000L }
+object SystemClock {
+    // Model time spent in deep sleep: Android elapsedRealtime is not System.nanoTime.
+    var sleepOffsetMs = 1_000_000L
+    fun elapsedRealtime(): Long = System.nanoTime() / 1000000L + sleepOffsetMs
+}

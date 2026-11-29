@@ -32,7 +32,8 @@ class ProfileSubscriptions(
     private val disposed = AtomicBoolean(false)
     private val foreground = AtomicBoolean(false)
     private val epoch = AtomicLong(0)
-    private val downloader = SubscriptionDownloader()
+    private val downloader = SubscriptionDownloader(elapsedMs = SystemClock::elapsedRealtime,
+        endpointClock = { AndroidEndpointClock.initialize(context) })
     private val shopBridge = FlowShopBridgeClient(context)
     private val shopBinding = FlowShopBindingStore(context)
     @Volatile private var shopSyncState: String = "idle"
@@ -124,7 +125,7 @@ class ProfileSubscriptions(
                             }
                             guardedWrite(operationEpoch) { }
                             val response = downloader.fetch(normalizedUrl) { ensureActive(operationEpoch) }
-                            val feed = try { SubscriptionFeed.parse(response.body, response.userInfo, response.title) }
+                            val feed = try { SubscriptionFeed.parse(response.body, response.userInfo, response.title, response.endpointReceipt) }
                                 finally { response.body.fill(0) }
                             guardedWrite(operationEpoch) {
                                 store.importSubscription(validatedName, normalizedUrl, feed, System.currentTimeMillis())
@@ -288,7 +289,7 @@ class ProfileSubscriptions(
                     coordinator.requireShopLease(lease)
                 }
                 val feed = try {
-                    SubscriptionFeed.parse(response.body, response.userInfo, response.title)
+                    SubscriptionFeed.parse(response.body, response.userInfo, response.title, response.endpointReceipt)
                 } finally { response.body.fill(0) }
                 if (!SubscriptionFeed.isManaged(feed.format)) {
                     throw FlowShopFailure("SHOP_PROTOCOL_INVALID")
@@ -326,7 +327,7 @@ class ProfileSubscriptions(
             ensureActive(operationEpoch)
             coordinator.requireShopLease(lease)
         }
-        val feed = try { SubscriptionFeed.parse(response.body, response.userInfo, response.title) }
+        val feed = try { SubscriptionFeed.parse(response.body, response.userInfo, response.title, response.endpointReceipt) }
             finally { response.body.fill(0) }
         if (!SubscriptionFeed.isManaged(feed.format)) {
             throw FlowShopFailure("SHOP_PROTOCOL_INVALID")
@@ -368,7 +369,7 @@ class ProfileSubscriptions(
             throw FlowShopFailure("SHOP_PROTOCOL_INVALID")
         }
         val response = downloader.fetch(url, ::checkGuest)
-        val feed = try { SubscriptionFeed.parse(response.body, response.userInfo, response.title) }
+        val feed = try { SubscriptionFeed.parse(response.body, response.userInfo, response.title, response.endpointReceipt) }
             finally { response.body.fill(0) }
         if (!SubscriptionFeed.isManaged(feed.format)) throw FlowShopFailure("SHOP_PROTOCOL_INVALID")
         guardedWrite(operationEpoch) {
@@ -564,7 +565,7 @@ class ProfileSubscriptions(
         }
         val feed = try {
             val response = downloader.fetchWithin(record.url, timeoutMs) { ensureActive(operationEpoch) }
-            try { SubscriptionFeed.parse(response.body, response.userInfo, response.title) }
+            try { SubscriptionFeed.parse(response.body, response.userInfo, response.title, response.endpointReceipt) }
                 finally { response.body.fill(0) }
         } catch (failure: SubscriptionFailure) {
             if (failure.code !in PROVIDER_ERRORS) throw failure
