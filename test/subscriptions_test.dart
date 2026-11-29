@@ -89,7 +89,7 @@ void main() {
     final missingExpiry = _wireGuardEntry()..remove('expiresAt');
     final invalidEntries = <Map<String, Object?>>[
       missingState, missingExpiry,
-      for (final format in <Object?>[null, '', 'wireguard', 'wireguard-v3', 'VLESS', 1, true,
+      for (final format in <Object?>[null, '', 'wireguard', 'wireguard-v4', 'VLESS', 1, true,
         'PRIVATE_FORMAT_TOKEN', <String, Object?>{}])
         {..._wireGuardEntry(), 'format': format},
       for (final state in <Object?>[null, '', 'ACTIVE', 'disabled', 0, true,
