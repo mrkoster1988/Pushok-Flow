@@ -5,13 +5,21 @@ import android.content.Context
 /** JNI/JVM coordinator fixtures; production uses actual native account authority. */
 internal class FlowShopSessionLease(val accountId: String, val token: String,
     val epoch: Long = 0L, val expiresAt: Long = Long.MAX_VALUE)
+internal class FlowShopConnectionLease(val accountId: String, val epoch: Long)
 internal class FlowAccountCoordinator {
     companion object {
         val fixture = FlowAccountCoordinator()
         fun get(context: Context) = fixture
     }
     var current: FlowShopSessionLease? = null
+    var remembered: FlowShopConnectionLease? = null
     fun shopLease() = current
+    fun connectionLease() = current?.let { FlowShopConnectionLease(it.accountId, it.epoch) } ?: remembered
+    fun requireConnectionLease(lease: FlowShopConnectionLease) {
+        val owner = connectionLease()
+        if (owner == null || owner.accountId != lease.accountId || owner.epoch != lease.epoch)
+            throw FlowShopFailure("SHOP_ACCOUNT_CHANGED")
+    }
     fun requireShopLease(lease: FlowShopSessionLease) {
         if (current !== lease) throw FlowShopFailure("SHOP_ACCOUNT_CHANGED")
     }

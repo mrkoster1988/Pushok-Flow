@@ -26,7 +26,7 @@ open class MainActivity : FlutterActivity() {
 
     private val io get() = Session.connection.io
     private class PendingTunnelRequest(val call: MethodCall, val result: MethodChannel.Result,
-        val token: Long, val intent: Long, val lease: FlowShopSessionLease?)
+        val token: Long, val intent: Long, val lease: FlowShopConnectionLease?)
     private var pending: PendingTunnelRequest? = null
     private var preparingConnection: MethodChannel.Result? = null
     private val diagnosticsLifecycle = TunnelDiagnosticLifecycle()
@@ -263,7 +263,7 @@ open class MainActivity : FlutterActivity() {
     }
 
     /** Only a Shop-bound configuration pins the originating MTProxy session. */
-    private fun boundConnectionLease(raw: String, profileId: String?): FlowShopSessionLease? {
+    private fun boundConnectionLease(raw: String, profileId: String?): FlowShopConnectionLease? {
         val bound = shopBinding.binding() ?: return null
         val source = secureStore.subscriptionRecords().firstOrNull {
             FlowShopBindingStore.fingerprint(it.url) == bound.urlHash
@@ -276,7 +276,7 @@ open class MainActivity : FlutterActivity() {
                 secureStore.load(id) == raw
         }
         if (!owned) return null
-        val lease = FlowAccountCoordinator.get(applicationContext).shopLease()
+        val lease = FlowAccountCoordinator.get(applicationContext).connectionLease()
             ?: throw FlowShopFailure("SHOP_LOGIN_REQUIRED")
         if (!lease.accountId.equals(bound.accountId, ignoreCase = true)) {
             throw FlowShopFailure("SHOP_ACCOUNT_CHANGED")
@@ -346,7 +346,7 @@ open class MainActivity : FlutterActivity() {
     }
 
     private fun startTunnel(call: MethodCall, result: MethodChannel.Result, token: Long,
-        intent: Long, lease: FlowShopSessionLease?) {
+        intent: Long, lease: FlowShopConnectionLease?) {
         if (!Session.operationInProgress.isCurrentIntent(intent)) {
             releaseOperation(token)
             result.error("VPN_REQUEST_INTERRUPTED", "Подключение отменено", null)
@@ -402,7 +402,7 @@ open class MainActivity : FlutterActivity() {
                 fun validateActivation() {
                     requireConnectionIntent(intent)
                     if (expectedProfileId != null) secureStore.validateActive(expectedProfileId as String, raw, selectedCandidates)
-                    lease?.let(account::requireShopLease)
+                    lease?.let(account::requireConnectionLease)
                     shopBinding.requireConnectionAllowed(raw, expectedProfileId as? String, secureStore, account)
                 }
                 validateActivation()

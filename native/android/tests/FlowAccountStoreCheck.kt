@@ -160,7 +160,8 @@ fun main() {
     Security.addProvider(AccountStoreFixtureProvider())
     try {
         for (record in listOf(pending, session, session.copy(session = session.session!!.copy(
-            profile = null, refreshedAt = null, loginUserCode = null)))) {
+            profile = null, refreshedAt = null, loginUserCode = null), connectionOwnerId = null),
+            FlowAccountRecord(connectionOwnerId = session.session!!.profile!!.id))) {
             val fixture = Fixture(record)
             val before = fixture.preferences.getString("record", null)
             failure("FLOW_RECOVERY_NOT_REQUIRED") { fixture.store.recoverLocalAccount() }
@@ -313,6 +314,29 @@ fun main() {
             check(FlowAccountStore(fixture.context.recreated()).load() == manager.record)
             fixture.unchangedOtherStorage()
         }
-        println("Actual account store: AES-GCM/v1-v2 round trips, preserved failed reads, explicit account-only reset, durable ordering and retry at every reset stage passed")
+        // Expiring a real AES-GCM v1/v2 record must migrate the verified UUID,
+        // remove token/profile/wallet, retain the original key, and survive restart.
+        for (version in listOf(1, 2)) {
+            val fixture = Fixture()
+            var oldSession = FlowAccountPolicy.map(FlowAccountPolicy.record(session)["session"])
+            if (version == 1) oldSession = oldSession - "login_user_code"
+            val old = mapOf("version" to version, "pending" to null,
+                "session" to (oldSession + ("expires_at" to NOW - 1)))
+            fixture.preferences.edit().putString("record", encrypt(old, fixture.originalKey)).commit()
+            val manager = FlowAccountSessionManager(FlowAccountStore(fixture.context)) { NOW }
+            failure("FLOW_SESSION_EXPIRED") { manager.execute("status", noRemote, commit) }
+            val expected = FlowAccountRecord(connectionOwnerId = session.session!!.profile!!.id)
+            check(manager.record == expected)
+            check(FlowAccountStore(fixture.context.recreated()).load() == expected)
+            val encrypted = fixture.preferences.getString("record", null)!!
+            check(!encrypted.contains(expected.connectionOwnerId!!))
+            check(AccountStoreFixtureKeys.values[ACCOUNT_ALIAS] === fixture.originalKey)
+            check(AccountStoreFixtureKeys.generations == 1)
+            manager.execute("logout", noRemote, commit)
+            check(fixture.preferences.durable["record"] == null)
+            check(FlowAccountStore(fixture.context.recreated()).load() == FlowAccountRecord())
+            fixture.unchangedOtherStorage()
+        }
+        println("Actual account store: AES-GCM/v1-v2-v3 round trips, remembered-owner expiry migration, preserved failed reads, explicit account-only reset and durable ordering passed")
     } finally { Security.removeProvider("AndroidKeyStore") }
 }

@@ -168,12 +168,12 @@ internal class ManagedWireGuardRecovery(
         return raw to Config.parse(ByteArrayInputStream(clean.toByteArray(Charsets.UTF_8)))
     }
 
-    private fun boundLease(subscriptionId: String): FlowShopSessionLease? {
+    private fun boundLease(subscriptionId: String): FlowShopConnectionLease? {
         val bound = binding.binding() ?: return null
         val source = store.subscriptionRecords().firstOrNull { it.id == subscriptionId }
             ?: throw ProfileCatalogFailure("PROFILE_CHANGED")
         if (FlowShopBindingStore.fingerprint(source.url) != bound.urlHash) return null
-        val lease = FlowAccountCoordinator.get(app).shopLease()
+        val lease = FlowAccountCoordinator.get(app).connectionLease()
             ?: throw FlowShopFailure("SHOP_LOGIN_REQUIRED")
         if (!lease.accountId.equals(bound.accountId, ignoreCase = true))
             throw FlowShopFailure("SHOP_ACCOUNT_CHANGED")
@@ -187,7 +187,7 @@ internal class ManagedWireGuardRecovery(
         val updates = UpdateCoordinator.get(app)
         var success = false
         var changed = false
-        var lease: FlowShopSessionLease? = null
+        var lease: FlowShopConnectionLease? = null
         val heldService = FlowBrowserVpnService.recoveryService()
         // BrowserRoutingContext redirects normal GoBackend starts to this subclass.
         // Holding the base service instead would create a second, unrelated instance.
@@ -213,7 +213,7 @@ internal class ManagedWireGuardRecovery(
                     throw IllegalStateException()
                 store.validateActive(profileId, candidate.first)
                 val account = FlowAccountCoordinator.get(app)
-                lease?.let(account::requireShopLease)
+                lease?.let(account::requireConnectionLease)
                 binding.requireConnectionAllowed(candidate.first, profileId, store, account)
             }, activate = {
                 // DOWN calls VpnService.stopSelf(). Our acknowledged binding keeps the
@@ -240,7 +240,7 @@ internal class ManagedWireGuardRecovery(
             // Nothing below may run after Stop, a new intent, loss of authority or OS protection.
             requireCurrent(change)
             if (!guarded(heldService)) return
-            lease?.let(FlowAccountCoordinator.get(app)::requireShopLease)
+            lease?.let(FlowAccountCoordinator.get(app)::requireConnectionLease)
             changed = true
             connection.disconnect(::occupied, ::down)
             requireCurrent(change)

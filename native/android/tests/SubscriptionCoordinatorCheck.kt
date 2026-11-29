@@ -96,7 +96,8 @@ private class Fixture(count: Int = 2, var gateCode: String? = null, managed: Boo
     }
 
     private fun connection(target: URL): HttpsURLConnection {
-        val number = target.host.removePrefix("provider").substringBefore('.').toInt()
+        val number = if (target.host == "pushok.shop") 100
+            else target.host.removePrefix("provider").substringBefore('.').toInt()
         opened.add(number)
         val spec = responses.getValue(number)
         return object : HttpsURLConnection(target) {
@@ -552,6 +553,125 @@ private fun authenticatedCachedFeedMigratesAndKeepsAccountOwnership() {
     }
 }
 
+private fun downloadedEntitlementWinsOverInitialActiveExchange() {
+    val account = FlowAccountCoordinator.fixture
+    val prior = account.current
+    val owner = "10000000-0000-4000-8000-000000000001"
+    val url = "https://pushok.shop/shop/flow/wireguard/" + "X".repeat(43)
+    try {
+        account.current = FlowShopSessionLease(owner, "pfa_" + "0".repeat(64))
+        for ((providerState, expires, expected) in listOf(
+            Triple("expired", 4_102_444_800L, "expired"),
+            Triple("revoked", 4_102_444_800L, "revoked"),
+            Triple("active", 1L, "expired"),
+            Triple("active", 4_102_444_800L, "active"),
+        )) Fixture(count = 0).use { f ->
+            FlowShopBridgeClient.response = FlowShopBridgePolicy.Reply("active", url)
+            f.responses[100] = ResponseSpec(body = managedBody(1,
+                state = providerState, expirySeconds = expires))
+            val status = f.invoke("syncShop").status()
+            check(status["shopSyncState"] == expected) {
+                "First Shop sync reported ${status["shopSyncState"]} for $providerState/$expires"
+            }
+            check(f.store.subscriptionRecords().single().state == providerState)
+            check(f.opened == listOf(100))
+        }
+
+        Fixture(managed = true).use { f ->
+            FlowShopBindingStore(f.activity).bind(owner, f.store.subscriptionRecords().first().url)
+            f.responses[1] = ResponseSpec(body = managedBody(1, revision = 2, expirySeconds = 1))
+            check(f.invoke("syncShop").status()["shopSyncState"] == "expired")
+        }
+
+        account.current = null
+        Fixture(count = 0).use { f ->
+            FlowShopBridgeClient.response = FlowShopBridgePolicy.Reply("active", url)
+            f.responses[100] = ResponseSpec(body = managedBody(1, expirySeconds = 1))
+            check(f.invoke("syncGuest").status()["shopSyncState"] == "expired")
+            check(FlowShopBindingStore(f.activity).binding() == null)
+        }
+    } finally {
+        account.current = prior
+        FlowShopBridgeClient.response = FlowShopBridgePolicy.Reply("disabled", null)
+        FlowShopBridgeClient.requests = 0
+    }
+}
+
+private fun rememberedOwnerUsesOnlyAnExistingBoundFeed() {
+    val account = FlowAccountCoordinator.fixture
+    val previous = account.current
+    val priorRemembered = account.remembered
+    val owner = "10000000-0000-4000-8000-000000000001"
+    fun remember() {
+        account.current = null
+        account.remembered = FlowShopConnectionLease(owner, 10)
+        FlowShopBridgeClient.requests = 0
+    }
+    try {
+        remember()
+        Fixture(managed = true).use { f ->
+            val source = f.store.subscriptionRecords().first()
+            val profile = f.store.metadata()["activeProfileId"] as String
+            FlowShopBindingStore(f.activity).bind(owner, source.url)
+            f.invoke("syncShop").status()
+            f.invoke("prepareConnection", mapOf("profileId" to profile)).status()
+            check(FlowShopBridgeClient.requests == 0)
+            check(f.store.subscriptionRecords().first().revision == 2L)
+            // Network loss may reuse only a still-valid independently issued lease.
+            f.responses[1] = ResponseSpec(status = 503)
+            f.invoke("prepareConnection", mapOf("profileId" to profile)).status()
+            check(FlowShopBridgeClient.requests == 0)
+            FlowShopBindingStore(f.activity).requireConnectionAllowed(f.store.load(profile)!!,
+                profile, f.store, account)
+        }
+        remember()
+        Fixture(count = 0).use { f ->
+            check(f.invoke("syncShop").code == "SHOP_LOGIN_REQUIRED")
+            check(FlowShopBridgeClient.requests == 0 && f.store.writes == 0)
+        }
+        for (state in listOf("expired", "revoked")) {
+            remember()
+            Fixture(managed = true).use { f ->
+                val source = f.store.subscriptionRecords().first()
+                val profile = f.store.metadata()["activeProfileId"] as String
+                FlowShopBindingStore(f.activity).bind(owner, source.url)
+                f.responses[1] = ResponseSpec(body = managedBody(1, revision = 2, state = state))
+                check(f.invoke("prepareConnection", mapOf("profileId" to profile)).code ==
+                    "SUBSCRIPTION_${state.uppercase()}")
+                check(f.store.subscriptionRecords().first().state == state)
+            }
+        }
+        for (command in listOf("syncShop", "prepareConnection")) {
+            remember()
+            Fixture(managed = true).use { f ->
+                val source = f.store.subscriptionRecords().first()
+                val profile = f.store.metadata()["activeProfileId"] as String
+                FlowShopBindingStore(f.activity).bind(owner, source.url)
+                val writes = f.store.writes
+                f.responses[1] = ResponseSpec(body = managedBody(101, revision = 2), onStatus = {
+                    account.remembered = null // An explicit logout wins the in-flight request.
+                })
+                val result = f.invoke(command, if (command == "prepareConnection")
+                    mapOf("profileId" to profile) else null)
+                check(result.code == "SHOP_ACCOUNT_CHANGED")
+                check(f.store.writes == writes && f.store.subscriptionRecords().first().revision == 1L)
+                check(FlowShopBridgeClient.requests == 0)
+            }
+        }
+        remember()
+        Fixture(managed = true).use { f ->
+            FlowShopBindingStore(f.activity).bind(owner, f.store.subscriptionRecords().first().url)
+            account.remembered = FlowShopConnectionLease("10000000-0000-4000-8000-000000000002", 11)
+            check(f.invoke("syncShop").code == "SHOP_ACCOUNT_CHANGED")
+            check(f.opened.isEmpty() && FlowShopBridgeClient.requests == 0)
+        }
+    } finally {
+        account.current = previous
+        account.remembered = priorRemembered
+        FlowShopBridgeClient.requests = 0
+    }
+}
+
 private fun statusReadsAreBoundedWithoutCancellingMutations() {
     Fixture().use { f ->
         val entered = CountDownLatch(1)
@@ -613,6 +733,8 @@ fun main() {
         connectPreflightUpdatesOrUsesOnlyAnUnexpiredNetworkCache()
         shopRequiresAnAccountAndCannotLeakOrDuplicateExistingSubscriptions()
         authenticatedCachedFeedMigratesAndKeepsAccountOwnership()
+        downloadedEntitlementWinsOverInitialActiveExchange()
+        rememberedOwnerUsesOnlyAnExistingBoundFeed()
         partialRefreshContinues()
         providerFailuresAreBoundedAndPreserveProfiles()
         manualRecoveryAndDeletionOnlyClearTheirOwnErrors()
@@ -621,7 +743,7 @@ fun main() {
         cancellationDominatesABlockedProviderFailure()
         mixedImportsAndRefreshesReportSkippedProfilesWithoutPartialFailures()
         statusReadsAreBoundedWithoutCancellingMutations()
-        println("Actual subscription coordinator checks passed: 11 regression groups")
+        println("Actual subscription coordinator checks passed: 13 regression groups")
     } finally {
         for (name in listOf("network", "reads")) {
             executor(name).shutdownNow()

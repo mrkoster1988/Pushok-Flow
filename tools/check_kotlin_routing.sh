@@ -91,6 +91,13 @@ java -jar "$out/update-worker-tests.jar"
 kotlinc native/android/app/src/main/kotlin/shop/pushok/flow/FlowShopBridgePolicy.kt \
   native/android/tests/FlowShopBridgePolicyCheck.kt -include-runtime -d "$out/shop-bridge-policy-tests.jar"
 java -jar "$out/shop-bridge-policy-tests.jar"
+kotlinc native/android/app/src/main/kotlin/shop/pushok/flow/BoundedNetworkCall.kt \
+  native/android/app/src/main/kotlin/shop/pushok/flow/FlowAccountPolicy.kt \
+  native/android/app/src/main/kotlin/shop/pushok/flow/FlowShopBridgePolicy.kt \
+  native/android/app/src/main/kotlin/shop/pushok/flow/FlowShopBridgeClient.kt \
+  native/android/tests/account_transport_stubs/*.kt native/android/tests/shop_transport_stubs/*.kt \
+  native/android/tests/FlowShopTransportCheck.kt -include-runtime -d "$out/shop-transport-tests.jar"
+java -jar "$out/shop-transport-tests.jar"
 kotlinc native/android/app/src/main/kotlin/shop/pushok/flow/FlowAccountPolicy.kt \
   native/android/app/src/main/kotlin/shop/pushok/flow/FlowAccountSessionManager.kt \
   native/android/tests/FlowAccountCheck.kt -include-runtime -d "$out/account-tests.jar"
