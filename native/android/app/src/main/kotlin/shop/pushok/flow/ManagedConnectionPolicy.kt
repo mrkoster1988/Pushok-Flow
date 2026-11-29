@@ -167,6 +167,14 @@ class ManagedFailoverPolicy {
             lastSampleMs = sample.elapsedMs
             return null
         }
+        if (sample.probe == "service") {
+            // The HTTPS checker answered but did not provide its expected result.
+            // A busy/unavailable checker must not consume reserves or rebuild the TUN.
+            failures = 0
+            status = "probe_unavailable"
+            lastSampleMs = sample.elapsedMs
+            return null
+        }
         if (sample.probe !in setOf("dns", "https", "timeout")) {
             // A failed status read or an unrelated/default network is not a dead WG peer.
             failures = 0

@@ -83,14 +83,23 @@ private class Fixture(count: Int = 2, var gateCode: String? = null, managed: Boo
                 if (managed) SubscriptionFeed.parse(managedBody(number).toByteArray()) else feed(number), 0)
         }
         originalWrites = store.writes
+        val downloaderField = ProfileSubscriptions::class.java.getDeclaredField("downloader")
+            .apply { isAccessible = true }
+        val productionDownloader = downloaderField.get(bridge) as SubscriptionDownloader
+        @Suppress("UNCHECKED_CAST")
+        val productionClock = SubscriptionDownloader::class.java.getDeclaredField("elapsedMs")
+            .apply { isAccessible = true }.get(productionDownloader) as () -> Long
+        @Suppress("UNCHECKED_CAST")
+        val productionEpoch = SubscriptionDownloader::class.java.getDeclaredField("endpointClock")
+            .apply { isAccessible = true }.get(productionDownloader) as () -> ManagedEndpointClockSample?
         val downloader = SubscriptionDownloader(
             resolve = { arrayOf(InetAddress.getByAddress(byteArrayOf(8, 8, 8, 8))) },
             open = { url -> connection(url) },
-            elapsedMs = { System.nanoTime() / 1_000_000L },
+            elapsedMs = productionClock,
             network = BoundedNetworkPool("subscription-coordinator-test"),
+            endpointClock = productionEpoch,
         )
-        ProfileSubscriptions::class.java.getDeclaredField("downloader")
-            .apply { isAccessible = true }.set(bridge, downloader)
+        downloaderField.set(bridge, downloader)
         bridge.register(messenger)
         bridge.setForeground(true)
     }
@@ -104,7 +113,7 @@ private class Fixture(count: Int = 2, var gateCode: String? = null, managed: Boo
             override fun disconnect() = spec.onDisconnect()
             override fun usingProxy() = false
             override fun getResponseCode(): Int {
-                check(getRequestProperty("X-Pushok-Flow-Feed-Version") == "2")
+                check(getRequestProperty("X-Pushok-Flow-Feed-Version") == "3")
                 spec.onStatus(); return spec.status
             }
             override fun getContentLengthLong() = spec.length
@@ -113,7 +122,8 @@ private class Fixture(count: Int = 2, var gateCode: String? = null, managed: Boo
             override fun getCipherSuite() = "TEST"
             override fun getLocalCertificates(): Array<Certificate>? = null
             override fun getServerCertificates(): Array<Certificate> = emptyArray()
-            override fun getInputStream() = ByteArrayInputStream(spec.body.toByteArray())
+            override fun getInputStream() = ByteArrayInputStream(spec.body.replace("NONCE_FROM_REQUEST",
+                getRequestProperty("X-Pushok-Flow-Request-Nonce") ?: "").toByteArray())
         }
     }
 
@@ -136,6 +146,31 @@ private class Fixture(count: Int = 2, var gateCode: String? = null, managed: Boo
         executor("reads").submit {}.get(3, TimeUnit.SECONDS)
         Handler.clearForTest()
     }
+}
+
+private fun actualCoordinatorKeepsOneClockAcrossSleep() {
+    val previousOffset = android.os.SystemClock.sleepOffsetMs
+    try {
+        Fixture(count = 1, managed = true).use { f ->
+            val candidates = "[{\"id\":\"primary\",\"version\":1,\"family\":4,\"address\":\"8.8.8.8\",\"port\":51821}," +
+                "{\"id\":\"alternate\",\"version\":1,\"family\":6,\"address\":\"2606:4700:4700::1111\",\"port\":51821}]"
+            val body = managedBody(1, version = 2).replace("\"version\":2", "\"version\":3")
+                .replace("\"endpoint_candidates\":[]", "\"endpoint_candidates\":$candidates,\"endpoint_candidates_valid_until\":4102444779")
+                .dropLast(1) + ",\"generated_at\":4102444600,\"request_nonce\":\"NONCE_FROM_REQUEST\"}"
+            f.responses[1] = ResponseSpec(body = body)
+            val selected = f.store.metadata()["activeProfileId"] as String
+            f.invoke("refreshSubscription", mapOf("id" to f.ids.single())).status()
+            val config = f.store.load(selected)!!
+            val proof = checkNotNull(f.store.catalogStore.endpointLease(selected, config)) {
+                "The production coordinator mixed uptime/nanoTime with elapsedRealtime or lost its HTTPS receipt"
+            }
+            check(proof.fresh(AndroidEndpointClock.sample()))
+            android.os.SystemClock.sleepOffsetMs += 180_000
+            check(!proof.fresh(AndroidEndpointClock.sample()))
+            check(f.store.load(selected) == config) // sleep expires metadata, never the offline primary profile
+            f.store.catalogStore.validateActive(selected, config)
+        }
+    } finally { android.os.SystemClock.sleepOffsetMs = previousOffset }
 }
 
 private fun connectPreflightUpdatesOrUsesOnlyAnUnexpiredNetworkCache() {
@@ -621,7 +656,8 @@ fun main() {
         cancellationDominatesABlockedProviderFailure()
         mixedImportsAndRefreshesReportSkippedProfilesWithoutPartialFailures()
         statusReadsAreBoundedWithoutCancellingMutations()
-        println("Actual subscription coordinator checks passed: 11 regression groups")
+        actualCoordinatorKeepsOneClockAcrossSleep()
+        println("Actual subscription coordinator checks passed: 12 regression groups")
     } finally {
         for (name in listOf("network", "reads")) {
             executor(name).shutdownNow()

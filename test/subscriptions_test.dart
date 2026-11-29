@@ -131,26 +131,32 @@ void main() {
     }
   });
 
-  test('WireGuard v2 keeps entitlement checks and never accepts endpoint metadata from native', () {
+  test('WireGuard v2 and v3 keep entitlement checks and hide endpoint metadata', () {
     final deadline = DateTime.fromMillisecondsSinceEpoch(1795464000000);
-    for (final state in ['active', 'expired', 'revoked']) {
-      final entry = {..._wireGuardEntry(state: state), 'format': 'wireguard-v2'};
-      final value = SubscriptionStatus.fromPlatform({
-        ..._status(), 'subscriptions': [entry],
-      }).subscriptions.single;
-      expect(value.format, SubscriptionFormat.wireGuardV2);
-      expect(value.isWireGuard, isTrue);
-      expect(value.effectiveState(deadline), state == 'revoked'
-          ? SubscriptionAccessState.revoked : SubscriptionAccessState.expired);
-      for (final change in <Map<String, Object?>>[
-        {'state': null}, {'expiresAt': null}, {'expiresAt': 1001},
-        {'profileCount': state == 'active' ? 0 : 1}, {'usedBytes': 1},
-        {'endpoint_candidates': <Object?>[]}, {'endpointCandidates': <Object?>[]},
-        {'providerId': 'PRIVATE_ENDPOINT_ID'}, {'revision': 1},
-      ]) {
-        expect(() => SubscriptionStatus.fromPlatform({
-          ..._status(), 'subscriptions': [{...entry, ...change}],
-        }), throwsFormatException);
+    for (final format in {
+      'wireguard-v2': SubscriptionFormat.wireGuardV2,
+      'wireguard-v3': SubscriptionFormat.wireGuardV3,
+    }.entries) {
+      for (final state in ['active', 'expired', 'revoked']) {
+        final entry = {..._wireGuardEntry(state: state), 'format': format.key};
+        final value = SubscriptionStatus.fromPlatform({
+          ..._status(), 'subscriptions': [entry],
+        }).subscriptions.single;
+        expect(value.format, format.value);
+        expect(value.isWireGuard, isTrue);
+        expect(value.effectiveState(deadline), state == 'revoked'
+            ? SubscriptionAccessState.revoked : SubscriptionAccessState.expired);
+        for (final change in <Map<String, Object?>>[
+          {'state': null}, {'expiresAt': null}, {'expiresAt': 1001},
+          {'profileCount': state == 'active' ? 0 : 1}, {'usedBytes': 1},
+          {'endpoint_candidates': <Object?>[]}, {'endpointCandidates': <Object?>[]},
+          {'endpointLease': <String, Object?>{}}, {'generated_at': 1},
+          {'providerId': 'PRIVATE_ENDPOINT_ID'}, {'revision': 1},
+        ]) {
+          expect(() => SubscriptionStatus.fromPlatform({
+            ..._status(), 'subscriptions': [{...entry, ...change}],
+          }), throwsFormatException);
+        }
       }
     }
   });

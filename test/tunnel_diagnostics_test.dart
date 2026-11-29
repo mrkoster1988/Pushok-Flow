@@ -38,6 +38,12 @@ void main() {
     expect(blocked.managedRecovery, 'guard_required');
     expect(blocked.ownsTunnel, isTrue);
     expect(blocked.connected, isTrue); // Local UP is kept distinct from failed traffic checks.
+    final probeUnavailable = TunnelDiagnostics.fromPlatform(
+        {..._status(), 'managedRecovery': 'probe_unavailable'});
+    expect(probeUnavailable.managedRecovery, 'probe_unavailable');
+    expect(probeUnavailable.isKnown, isTrue);
+    expect(probeUnavailable.connected, isTrue);
+    expect(probeUnavailable.ownsTunnel, isTrue);
     final moving = TunnelDiagnostics.fromPlatform({..._status(), 'state': 'transitioning',
       'managedRecovery': 'switching'});
     expect(moving.managedRecovery, 'switching');

@@ -87,6 +87,7 @@ class FlowConnectionVitals extends StatelessWidget {
   String? get _managedNotice => !diagnosticsCurrent ? null : switch (diagnostics.managedRecovery) {
     'waiting_network' => 'Ожидаем доступ к сети телефона.',
     'switching' => 'Переключаем подключение на резервный сервер.',
+    'probe_unavailable' => 'Проверка связи временно недоступна. Повторим её автоматически.',
     'guard_required' => 'Проверка связи не прошла. Системная защита перехода не подтверждена, '
       'поэтому автопереключение недоступно. Можно отключить подключение и выбрать резерв в «Серверы и подписки».',
     'exhausted' => 'Проверка связи на доступных серверах не прошла. Туннель включён; повторите попытку позже.',
@@ -148,7 +149,8 @@ class FlowConnectionVitals extends StatelessWidget {
               ownsTunnel ? Icons.shield_outlined : Icons.circle,
           color: connecting || nativeBusy || recovering ? PushokPalette.glowCyan :
               !diagnosticsCurrent ? PushokPalette.muted :
-              _noHandshake || _managedNotice != null ? PushokPalette.orange :
+              _noHandshake || (_managedNotice != null &&
+                  diagnostics.managedRecovery != 'probe_unavailable') ? PushokPalette.orange :
                   ownsTunnel ? PushokPalette.mint : PushokPalette.orange,
         )), if (renew != null) ...[
           const SizedBox(width: 10),
@@ -175,7 +177,8 @@ class FlowConnectionVitals extends StatelessWidget {
         if (_managedNotice != null) ...[
           const SizedBox(height: 8),
           Text(_managedNotice!, key: const Key('managed_recovery_notice'),
-            style: const TextStyle(color: PushokPalette.orange, fontSize: 12)),
+            style: TextStyle(color: diagnostics.managedRecovery == 'probe_unavailable'
+                ? PushokPalette.muted : PushokPalette.orange, fontSize: 12)),
         ],
         if (connectionError != null) ...[
           const SizedBox(height: 9),

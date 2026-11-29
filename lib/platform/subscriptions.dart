@@ -4,7 +4,7 @@ import 'package:flutter/services.dart';
 
 import 'wireguard_profiles.dart';
 
-enum SubscriptionFormat { vless, wireGuardV1, wireGuardV2 }
+enum SubscriptionFormat { vless, wireGuardV1, wireGuardV2, wireGuardV3 }
 
 enum SubscriptionAccessState { active, expired, revoked }
 
@@ -39,7 +39,7 @@ class FlowSubscription {
   final SubscriptionAccessState state;
 
   bool get isWireGuard => format == SubscriptionFormat.wireGuardV1 ||
-      format == SubscriptionFormat.wireGuardV2;
+      format == SubscriptionFormat.wireGuardV2 || format == SubscriptionFormat.wireGuardV3;
 
   SubscriptionAccessState effectiveState(DateTime now) {
     // Legacy VLESS expiry is informational and never authorizes a new policy.
@@ -131,6 +131,7 @@ class SubscriptionStatus {
         'vless' => SubscriptionFormat.vless,
         'wireguard-v1' => SubscriptionFormat.wireGuardV1,
         'wireguard-v2' => SubscriptionFormat.wireGuardV2,
+        'wireguard-v3' => SubscriptionFormat.wireGuardV3,
         _ => throw invalid,
       };
       final state = switch (entry.containsKey('state') ? entry['state'] : 'active') {
@@ -147,7 +148,8 @@ class SubscriptionStatus {
           skippedCount is! int || skippedCount < 0 || skippedCount > 200) {
         throw invalid;
       }
-      if (format == SubscriptionFormat.wireGuardV1 || format == SubscriptionFormat.wireGuardV2) {
+      if (format == SubscriptionFormat.wireGuardV1 || format == SubscriptionFormat.wireGuardV2 ||
+          format == SubscriptionFormat.wireGuardV3) {
         final expiry = entry['expiresAt'];
         if (!entry.containsKey('state') || expiry is! int || expiry <= 0 ||
             expiry > 253402300799000 || expiry % 1000 != 0 ||
