@@ -70,6 +70,16 @@ java -jar "$out/connection-session-tests.jar"
 kotlinc native/android/app/src/main/kotlin/shop/pushok/flow/ManagedConnectionPolicy.kt \
   native/android/tests/ManagedConnectionPolicyCheck.kt -include-runtime -d "$out/managed-connection-tests.jar"
 java -jar "$out/managed-connection-tests.jar"
+kotlinc native/android/app/src/main/kotlin/shop/pushok/flow/ManagedConnectionPolicy.kt \
+  native/android/app/src/main/kotlin/shop/pushok/flow/ManagedRecoverySwitchCoordinator.kt \
+  native/android/app/src/main/kotlin/shop/pushok/flow/ManagedRecoveryNetwork.kt \
+  native/android/app/src/main/kotlin/shop/pushok/flow/ProfileOperationGate.kt \
+  native/android/tests/recovery_network_stubs/*.kt \
+  native/android/tests/ManagedRecoveryNetworkCheck.kt \
+  native/android/tests/ManagedRecoverySwitchCheck.kt \
+  -include-runtime -d "$out/managed-recovery-tests.jar"
+java -cp "$out/managed-recovery-tests.jar" shop.pushok.flow.ManagedRecoveryNetworkCheckKt
+java -cp "$out/managed-recovery-tests.jar" shop.pushok.flow.ManagedRecoverySwitchCheckKt
 kotlinc native/android/app/src/main/kotlin/shop/pushok/flow/UpdatePolicy.kt \
   native/android/tests/UpdatePolicyCheck.kt native/android/tests/UpdateReleaseNotesCheck.kt \
   -include-runtime -d "$out/update-tests.jar"

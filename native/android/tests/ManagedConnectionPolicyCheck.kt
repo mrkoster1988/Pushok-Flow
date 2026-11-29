@@ -6,8 +6,9 @@ private fun sample(
     elapsed: Long = 10_000L, now: Long = 100L, expires: Long = 1_000L,
     authorized: Boolean = true, network: Boolean = true,
     probe: String = "https", guarded: Boolean = true,
+    networkGeneration: Long = 1L, networkStableSince: Long = 0L,
 ) = ManagedFailoverPolicy.Sample(profile, source, candidates, expires, now, elapsed,
-    authorized, network, probe, guarded)
+    authorized, network, probe, guarded, networkGeneration, networkStableSince)
 
 private fun cacheIsABoundedLease() {
     for (code in listOf("SUBSCRIPTION_NETWORK_ERROR", "SUBSCRIPTION_TIMEOUT")) {
@@ -36,8 +37,9 @@ private fun twoFailuresAndGuardAreRequired() {
     check(policy.status == "guard_required")
     val change = policy.observe(token, sample(elapsed = 30_000L))!!
     check(change.fromProfileId == "primary" && change.toProfileId == "reserve")
-    check(change.subscriptionId == "account-feed" && policy.accepts(change))
-    check(policy.observe(token, sample(elapsed = 500_000L)) == null) // Pending switch cannot queue another.
+    check(change.subscriptionId == "account-feed" && policy.owns(change))
+    check(policy.observe(token, sample(elapsed = 32_000L)) == null) // Pending switch cannot queue another.
+    check(policy.begin(change, 32_000L, 1L))
     policy.complete(change, true)
     check(policy.status == "checking") // An UP acknowledgement is not a traffic test.
     check(policy.observe(token, sample(profile = "reserve", elapsed = 40_000L, probe = "ok")) == null)
@@ -47,6 +49,7 @@ private fun twoFailuresAndGuardAreRequired() {
     check(policy.status == "checking") // Cooldown, even after two failures.
     val second = policy.observe(token, sample(profile = "reserve", elapsed = 100_000L))!!
     check(second.toProfileId == "reserve-2")
+    check(policy.begin(second, 100_000L, 1L))
     policy.complete(second, true)
     check(policy.observe(token, sample(profile = "reserve-2", elapsed = 180_000L)) == null)
     check(policy.observe(token, sample(profile = "reserve-2", elapsed = 190_000L)) == null)
@@ -128,7 +131,7 @@ private fun stopAndNewIntentInvalidateLateResults() {
     policy.observe(first, sample())
     val stale = policy.observe(first, sample(elapsed = 20_000L))!!
     policy.stop()
-    check(!policy.accepts(stale))
+    check(!policy.owns(stale))
     policy.complete(stale, true)
     check(policy.status == "idle")
     val next = policy.start("primary", "account-feed")
@@ -146,10 +149,15 @@ private fun deferredPreflightDoesNotConsumeReserve() {
     policy.observe(token, sample())
     val first = policy.observe(token, sample(elapsed = 20_000L))!!
     policy.defer(first)
-    check(!policy.accepts(first) && policy.status == "checking")
+    check(!policy.owns(first) && policy.status == "checking")
     check(policy.observe(token, sample(elapsed = 30_000L)) == null)
     val retry = policy.observe(token, sample(elapsed = 40_000L))!!
     check(retry.toProfileId == "reserve") // Gate contention never touched this reserve.
+    check(!policy.owns(first) && !policy.begin(first, 40_000L, 1L))
+    policy.complete(first, true)
+    policy.defer(first)
+    check(policy.owns(retry)) // Old finally cannot finish/defer the next identical decision.
+    check(policy.begin(retry, 40_000L, 1L))
     policy.complete(retry, true)
     policy.observe(token, sample(profile = "reserve", elapsed = 50_000L))
     check(policy.observe(token, sample(profile = "reserve", elapsed = 60_000L)) == null)
@@ -157,6 +165,94 @@ private fun deferredPreflightDoesNotConsumeReserve() {
     policy.stop()
     policy.defer(second)
     check(policy.status == "idle")
+}
+
+private fun pathChangeResetsEvidenceButNotTheAttemptBudget() {
+    val policy = ManagedFailoverPolicy()
+    val token = policy.start("primary", "account-feed")
+    check(policy.observe(token, sample(elapsed = 10_000L)) == null)
+    check(policy.observe(token, sample(elapsed = 20_000L, networkGeneration = 2,
+        networkStableSince = 20_000L)) == null) // New set is still settling.
+    check(policy.observe(token, sample(elapsed = 26_000L, networkGeneration = 2,
+        networkStableSince = 20_000L)) == null) // A's failure did not follow us to B.
+    val first = policy.observe(token, sample(elapsed = 32_000L, networkGeneration = 2,
+        networkStableSince = 20_000L))!!
+    check(!policy.begin(first, 32_000L, 1L))
+    check(policy.begin(first, 33_000L, 2L))
+    check(!policy.begin(first, 33_000L, 2L)) // Cannot begin twice.
+    policy.complete(first, true)
+    check(policy.observe(token, sample(profile = "reserve", elapsed = 40_000L,
+        networkGeneration = 3, networkStableSince = 34_000L)) == null)
+    check(policy.observe(token, sample(profile = "reserve", elapsed = 46_000L,
+        networkGeneration = 3, networkStableSince = 34_000L)) == null)
+    check(policy.status == "checking") // Handover did not reset the 60 s cooldown.
+    val second = policy.observe(token, sample(profile = "reserve", elapsed = 94_000L,
+        networkGeneration = 3, networkStableSince = 34_000L))!!
+    check(second.toProfileId == "reserve-2") // Primary/reserve remain spent on the new set.
+    check(policy.begin(second, 94_000L, 3L))
+    policy.complete(second, true)
+    check(policy.observe(token, sample(profile = "reserve-2", elapsed = 180_000L,
+        networkGeneration = 4, networkStableSince = 170_000L)) == null)
+    check(policy.observe(token, sample(profile = "reserve-2", elapsed = 190_000L,
+        networkGeneration = 4, networkStableSince = 170_000L)) == null)
+    check(policy.status == "exhausted")
+}
+
+private fun ticketExpiryDoesNotRenewOnQueueingOrCompletion() {
+    val policy = ManagedFailoverPolicy()
+    val token = policy.start("primary", "account-feed")
+    policy.observe(token, sample())
+    val change = policy.observe(token, sample(elapsed = 20_000L))!!
+    check(!policy.canStart(change, 19_999L, 1L))
+    check(policy.canStart(change, 34_999L, 1L))
+    check(!policy.begin(change, 35_000L, 1L)) // Half-open monotonic deadline.
+    policy.complete(change, true) // A ticket that never began cannot complete.
+    check(policy.owns(change))
+    repeat(6) { check(policy.observe(token, sample(elapsed = 100_000L + it * 10_000L)) == null) }
+    check(policy.status == "checking") // No endless "switching" claim for an expired queue item.
+    policy.defer(change)
+    check(!policy.owns(change))
+    check(policy.observe(token, sample(elapsed = 200_000L)) == null)
+    val retry = policy.observe(token, sample(elapsed = 210_000L))!!
+    check(retry.toProfileId == "reserve" && policy.begin(retry, 210_000L, 1L))
+    check(policy.owns(retry))
+    check(!policy.canStart(retry, 900_000L, 1L))
+    policy.defer(retry) // After DOWN, only completion may consume/release the attempt.
+    check(policy.owns(retry))
+    policy.complete(retry, true)
+    check(policy.status == "checking")
+}
+
+private fun freshContradictoryEvidenceRevokesOnlyPendingTickets() {
+    for ((probe, expected) in listOf("ok" to "ready", "service" to "probe_unavailable", "unknown" to "checking")) {
+        // A shorter valid interval makes the queued-result case reachable within TTL.
+        val policy = ManagedFailoverPolicy(ManagedRecoveryTiming(probeIntervalMs = 10_000L))
+        val token = policy.start("primary", "account-feed")
+        policy.observe(token, sample())
+        val old = policy.observe(token, sample(elapsed = 20_000L))!!
+        check(policy.observe(token, sample(elapsed = 25_000L, probe = probe)) == null)
+        check(!policy.owns(old) && !policy.begin(old, 26_000L, 1L) && policy.status == expected)
+        repeat(3) { check(policy.observe(token, sample(elapsed = 26_000L + it * 1_000L, probe = probe)) == null) }
+        policy.complete(old, true)
+        // This is the exact atomic entry used by the queued Android switch, before
+        // acquiring its gate/service. owns=false alone must not strand the queue slot.
+        check(policy.discardIfInactive(old))
+        check(policy.status == expected) // Draining old queue work preserves the fresh diagnosis.
+        check(policy.observe(token, sample(elapsed = 40_000L)) == null)
+        val current = policy.observe(token, sample(elapsed = 50_000L))!!
+        check(current.toProfileId == "reserve") // Revoked pending work spent no candidate.
+        check(policy.discardIfInactive(old))
+        check(!policy.discardIfInactive(current) && policy.owns(current))
+        check(policy.begin(current, 50_000L, 1L))
+        policy.complete(old, true)
+        policy.defer(old)
+        check(policy.owns(current))
+        check(policy.observe(token, sample(elapsed = 80_000L, probe = probe, networkGeneration = 2,
+            networkStableSince = 75_000L)) == null)
+        check(policy.owns(current)) // Evidence cannot revoke post-DOWN ownership/compensation.
+        policy.complete(current, true)
+        check(policy.status == "checking")
+    }
 }
 
 private fun blockingActivationCannotOutliveItsAuthority() {
@@ -244,6 +340,9 @@ fun main() {
     unavailableProbeServiceDoesNotSpendReserves()
     stopAndNewIntentInvalidateLateResults()
     deferredPreflightDoesNotConsumeReserve()
+    pathChangeResetsEvidenceButNotTheAttemptBudget()
+    ticketExpiryDoesNotRenewOnQueueingOrCompletion()
+    freshContradictoryEvidenceRevokesOnlyPendingTickets()
     blockingActivationCannotOutliveItsAuthority()
     serviceHoldIsBoundedAndCannotReviveAfterCancellation()
     onlyAnActualBuilderMaySupplyServiceIdentity()

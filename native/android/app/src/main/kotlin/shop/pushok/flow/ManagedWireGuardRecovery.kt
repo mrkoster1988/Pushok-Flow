@@ -31,11 +31,15 @@ internal class ManagedWireGuardRecovery(
     private val tunnel: Tunnel,
     private val backend: () -> GoBackend?,
     private val gate: ProfileOperationGate,
+    private val timing: ManagedRecoveryTiming = ManagedRecoveryTiming(),
 ) {
     private val app = context.applicationContext
     private val store = SecureWireGuardStore(app)
     private val binding = FlowShopBindingStore(app)
-    private val policy = ManagedFailoverPolicy()
+    private val policy = ManagedFailoverPolicy(timing)
+    private val networks = ManagedRecoveryNetwork(
+        app.getSystemService(ConnectivityManager::class.java), SystemClock::elapsedRealtime)
+    private val coordinator = ManagedRecoverySwitchCoordinator(policy, SystemClock::elapsedRealtime)
     private val timer = Executors.newSingleThreadScheduledExecutor { task ->
         Thread(task, "pushok-managed-wg-recovery").apply { isDaemon = true }
     }
@@ -56,7 +60,11 @@ internal class ManagedWireGuardRecovery(
         if (!SubscriptionFeed.isManaged(subscription.format)) return
         exclusions = routeExclusions.toSet()
         val token = policy.start(profileId, subscriptionId)
-        scheduled = timer.scheduleWithFixedDelay({ check(token) }, 20, 30, TimeUnit.SECONDS)
+        // Warm the passive observation off the connection/UI path. A new physical set
+        // then gets a settling period without delaying the existing UP acknowledgement.
+        timer.execute { try { networks.capture { policy.current(token) } } catch (_: Exception) { } }
+        scheduled = timer.scheduleWithFixedDelay({ check(token) },
+            timing.firstProbeDelayMs, timing.probeIntervalMs, TimeUnit.MILLISECONDS)
     }
 
     @Synchronized fun stop() {
@@ -76,29 +84,18 @@ internal class ManagedWireGuardRecovery(
         FlowBrowserVpnService.isRecoveryService(service) && service.isLockdownEnabled
     } catch (_: Exception) { false }
 
-    @Suppress("DEPRECATION")
-    private fun physicalNetworkAvailable(): Boolean {
-        val manager = app.getSystemService(ConnectivityManager::class.java)
-        return manager.allNetworks.any { network ->
-            val caps = manager.getNetworkCapabilities(network)
-            caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
-                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-        }
-    }
-
-    private fun probe(token: Long): String {
+    private fun probe(token: Long, observation: ProfileOperationGate.Observation): String {
         val manager = app.getSystemService(ConnectivityManager::class.java)
         val network = manager.activeNetwork ?: return "unknown"
         fun stillOwned(): Boolean {
             val caps = manager.getNetworkCapabilities(network) ?: return false
-            return policy.current(token) && !gate.get() &&
+            return policy.current(token) && gate.isObservationCurrent(observation) &&
                 backend()?.getState(tunnel) == Tunnel.State.UP && manager.activeNetwork == network &&
                 caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
                 (Build.VERSION.SDK_INT < 29 || caps.ownerUid == Process.myUid())
         }
         if (!stillOwned()) return "unknown"
-        val call = probePool.newCall<String>(SystemClock.elapsedRealtime() + 8_000L,
+        val call = probePool.newCall<String>(SystemClock.elapsedRealtime() + timing.probeTimeoutMs,
             SystemClock::elapsedRealtime)
         probeCall = call
         return try {
@@ -107,16 +104,18 @@ internal class ManagedWireGuardRecovery(
             }
         } catch (error: BoundedNetworkFailure) {
             // A blackholed VPN resolver can ignore interruption. Count its deadline only
-            // while this exact owned VPN and a validated physical network still exist.
-            if (error.kind == BoundedNetworkFailure.Kind.TIMEOUT && stillOwned() &&
-                physicalNetworkAvailable()) "timeout" else "unknown"
+            // while this exact owned VPN still exists. check() also requires the same
+            // validated physical-set generation on both sides of this bounded probe.
+            if (error.kind == BoundedNetworkFailure.Kind.TIMEOUT && stillOwned()) "timeout" else "unknown"
         } catch (_: Exception) { "unknown" }
         finally { call.cancel(); if (probeCall === call) probeCall = null }
     }
 
     private fun check(token: Long) {
         try {
-            if (!policy.current(token) || gate.get()) return
+            val observation = gate.captureObservation() ?: return
+            fun current() = policy.current(token) && gate.isObservationCurrent(observation)
+            if (!current()) return
             if (backend()?.getState(tunnel) != Tunnel.State.UP) { stopCurrent(token); return }
             val metadata = store.metadata()
             val profileId = metadata["activeProfileId"] as? String ?: return
@@ -132,21 +131,22 @@ internal class ManagedWireGuardRecovery(
                 binding.requireConnectionAllowed(raw, profileId, store, FlowAccountCoordinator.get(app))
                 true
             } catch (_: Exception) { false }
-            val physical = physicalNetworkAvailable()
+            val before = networks.capture(::current) ?: return
             // Keepalives, handshakes and counter growth cannot prove Internet access.
-            val response = if (valid && authorized && physical) probe(token) else "unknown"
+            val response = if (valid && authorized && before.available &&
+                before.observedElapsedMs - before.stableSinceElapsedMs >= timing.networkSettlingMs)
+                probe(token, observation) else "unknown"
+            val after = networks.capture(::current) ?: return
+            val sameNetwork = before.sameAvailableSet(after)
             val next = policy.observe(token, ManagedFailoverPolicy.Sample(profileId, subscriptionId,
                 profiles.filter { it["subscriptionId"] == subscriptionId }.mapNotNull { it["id"] as? String },
-                if (valid) source.expiresAt!! else 0L, now, SystemClock.elapsedRealtime(),
-                authorized, physical, response, guarded())) ?: return
-            connection.io.execute { switch(next) }
+                if (valid) source.expiresAt!! else 0L, System.currentTimeMillis(), SystemClock.elapsedRealtime(),
+                authorized, after.available, if (sameNetwork) response else "unknown", guarded(),
+                after.generation, after.stableSinceElapsedMs)) ?: return
+            try { connection.io.execute { switch(next) } } catch (_: Exception) { policy.defer(next) }
         } catch (_: Exception) {
             // Unknown local/storage/network state never authorizes changing the current TUN.
         }
-    }
-
-    private fun requireCurrent(change: ManagedFailoverPolicy.Switch) {
-        if (!policy.accepts(change)) throw SubscriptionFailure("SUBSCRIPTION_INTERRUPTED")
     }
 
     private fun config(profileId: String, subscriptionId: String): Pair<String, Config> {
@@ -181,13 +181,17 @@ internal class ManagedWireGuardRecovery(
     }
 
     private fun switch(change: ManagedFailoverPolicy.Switch) {
-        if (!policy.accepts(change)) return
+        if (policy.discardIfInactive(change)) return
         val token = gate.acquire()
         if (token == null) { policy.defer(change); return }
+        val intent = gate.captureIntent()
+        if (intent == null) { policy.defer(change); gate.release(token); return }
         val updates = UpdateCoordinator.get(app)
-        var success = false
-        var changed = false
+        var outcome: ManagedRecoverySwitchCoordinator.Outcome? = null
         var lease: FlowShopSessionLease? = null
+        var candidate: Pair<String, Config>? = null
+        var targetActivationAttempted = false
+        val heldBackend = backend()
         val heldService = FlowBrowserVpnService.recoveryService()
         // BrowserRoutingContext redirects normal GoBackend starts to this subclass.
         // Holding the base service instead would create a second, unrelated instance.
@@ -200,83 +204,131 @@ internal class ManagedWireGuardRecovery(
             override fun onNullBinding(name: ComponentName) = serviceHold.disconnected()
         }
         var bindRequested = false
-        fun occupied(): Boolean = backend()?.getState(tunnel) == Tunnel.State.UP
+        fun operationCurrent(): Boolean = gate.isOwner(token) && gate.isCurrentIntent(intent) &&
+            backend() === heldBackend && heldService != null &&
+            FlowBrowserVpnService.isRecoveryService(heldService)
+        fun requireOwned() {
+            if (!policy.owns(change) || !operationCurrent() || !serviceHold.ready)
+                throw SubscriptionFailure("SUBSCRIPTION_INTERRUPTED")
+        }
+        fun occupied(): Boolean = heldBackend?.getState(tunnel) == Tunnel.State.UP
         fun down(): Boolean {
-            backend()?.setState(tunnel, Tunnel.State.DOWN, null)
+            heldBackend?.setState(tunnel, Tunnel.State.DOWN, null)
             return occupied()
         }
+        fun requireAuthority(profileId: String, raw: String) {
+            requireOwned()
+            if (!guarded(heldService)) throw IllegalStateException()
+            store.validateActive(profileId, raw)
+            val account = FlowAccountCoordinator.get(app)
+            lease?.let(account::requireShopLease)
+            binding.requireConnectionAllowed(raw, profileId, store, account)
+            requireOwned()
+        }
         fun activate(profileId: String, candidate: Pair<String, Config>): Boolean =
-            ManagedActivation.connect(validate = {
-                requireCurrent(change)
-                if (!serviceHold.ready) throw IllegalStateException()
-                if (heldService == null || !FlowBrowserVpnService.isRecoveryService(heldService))
-                    throw IllegalStateException()
-                store.validateActive(profileId, candidate.first)
-                val account = FlowAccountCoordinator.get(app)
-                lease?.let(account::requireShopLease)
-                binding.requireConnectionAllowed(candidate.first, profileId, store, account)
-            }, activate = {
+            ManagedActivation.connect(validate = { requireAuthority(profileId, candidate.first) }, activate = {
                 // DOWN calls VpnService.stopSelf(). Our acknowledged binding keeps the
                 // same service alive; restart its started lifetime before releasing it.
                 if (app.startService(serviceIntent) == null) throw IllegalStateException()
-                requireCurrent(change)
-                if (!serviceHold.ready) throw IllegalStateException()
-                if (!guarded(heldService)) throw IllegalStateException()
+                requireAuthority(profileId, candidate.first)
                 FlowBrowserVpnService.beginTunnelBuild()
-                backend()?.setState(tunnel, Tunnel.State.UP, candidate.second) == Tunnel.State.UP
-            }, deactivate = { connection.disconnect(::occupied, ::down) })
+                heldBackend?.setState(tunnel, Tunnel.State.UP, candidate.second) == Tunnel.State.UP
+            }, deactivate = {
+                // An explicit Stop owns its queued teardown. An old activation/finally
+                // cannot tear down another intent, gate owner or service's tunnel.
+                if (policy.owns(change) && operationCurrent() && serviceHold.ready)
+                    connection.disconnect(::occupied, ::down)
+            })
         try {
-            requireCurrent(change)
-            if (!updates.beginConnection(token) || !guarded(heldService) || !occupied()) return
-            if (store.metadata()["activeProfileId"] != change.fromProfileId) return
-            lease = boundLease(change.subscriptionId)
-            val candidate = config(change.toProfileId, change.subscriptionId)
-            // A bound started service survives stopSelf until its clients unbind.
-            // Never tear down the old TUN without an acknowledged, bounded hold.
-            bindRequested = true
-            if (!app.bindService(Intent(serviceIntent).setAction(VpnService.SERVICE_INTERFACE),
-                    serviceConnection, Context.BIND_AUTO_CREATE) ||
-                !serviceHold.awaitReady({ policy.accepts(change) })) return
-            // Nothing below may run after Stop, a new intent, loss of authority or OS protection.
-            requireCurrent(change)
-            if (!guarded(heldService)) return
-            lease?.let(FlowAccountCoordinator.get(app)::requireShopLease)
-            changed = true
-            connection.disconnect(::occupied, ::down)
-            requireCurrent(change)
-            store.select(change.toProfileId)
-            store.validateActive(change.toProfileId, candidate.first)
-            binding.requireConnectionAllowed(candidate.first, change.toProfileId,
-                store, FlowAccountCoordinator.get(app))
-            requireCurrent(change)
-            success = connection.connect(::occupied) { activate(change.toProfileId, candidate) }
-            // A user Stop can arrive while Android is establishing the replacement TUN.
-            if (!policy.accepts(change)) { connection.disconnect(::occupied, ::down); success = false }
-        } catch (_: Exception) {
-            // Restore only the original, still-authorized profile, never another subscription.
-            if (changed && policy.accepts(change) && guarded()) try {
-                if (occupied()) {
-                    if (!guarded()) throw IllegalStateException()
+            outcome = coordinator.run(change, object : ManagedRecoverySwitchCoordinator.Effects {
+                override fun isCurrent(): Boolean = operationCurrent() &&
+                    (!bindRequested || serviceHold.ready)
+
+                override fun prepare(): Boolean {
+                    if (!updates.beginConnection(token) || !guarded(heldService) || !occupied()) return false
+                    if (store.metadata()["activeProfileId"] != change.fromProfileId) return false
+                    lease = boundLease(change.subscriptionId)
+                    candidate = config(change.toProfileId, change.subscriptionId)
+                    // A bound started service survives stopSelf until its clients unbind.
+                    bindRequested = true
+                    return app.bindService(Intent(serviceIntent).setAction(VpnService.SERVICE_INTERFACE),
+                        serviceConnection, Context.BIND_AUTO_CREATE) && serviceHold.awaitReady({
+                            policy.owns(change) && operationCurrent()
+                        })
+                }
+
+                override fun requireStartAuthority() {
+                    val prepared = candidate ?: throw IllegalStateException()
+                    val original = store.load(change.fromProfileId) ?: throw IllegalStateException()
+                    requireAuthority(change.fromProfileId, original)
+                    if (store.load(change.toProfileId) != prepared.first) throw ProfileCatalogFailure("PROFILE_CHANGED")
+                    binding.requireConnectionAllowed(prepared.first, change.toProfileId,
+                        store, FlowAccountCoordinator.get(app))
+                    requireOwned()
+                    if (!occupied()) throw IllegalStateException()
+                }
+
+                override fun observeNetworkGeneration(): Long? = networks.capture {
+                    policy.owns(change) && operationCurrent() && serviceHold.ready
+                }?.takeIf { it.available }?.generation
+
+                override fun requireStartGuard() {
+                    requireOwned()
+                    if (!guarded(heldService)) throw IllegalStateException()
+                    val now = System.currentTimeMillis()
+                    if (now <= 0 || now >= change.subscriptionExpiresAtMs)
+                        throw ProfileCatalogFailure("SUBSCRIPTION_EXPIRED")
+                    lease?.let(FlowAccountCoordinator.get(app)::requireShopLease)
+                    requireOwned()
+                }
+
+                override fun disconnect() {
+                    // Local ownership checks only: the coordinator just revalidated the
+                    // exact ticket, monotonic deadline and newly observed physical set.
+                    requireOwned()
                     connection.disconnect(::occupied, ::down)
                 }
-                val previous = config(change.fromProfileId, change.subscriptionId)
-                requireCurrent(change)
-                store.select(change.fromProfileId)
-                connection.connect(::occupied) { activate(change.fromProfileId, previous) }
-                if (!policy.accepts(change)) connection.disconnect(::occupied, ::down)
-            } catch (_: Exception) { }
+
+                override fun activateTarget(): Boolean {
+                    requireOwned()
+                    val prepared = candidate ?: throw IllegalStateException()
+                    if (occupied()) throw IllegalStateException()
+                    store.select(change.toProfileId)
+                    targetActivationAttempted = true
+                    return connection.connect(::occupied) { activate(change.toProfileId, prepared) }
+                }
+
+                override fun restoreOriginal(): Boolean {
+                    // Prepare/authorize the ORIGINAL before any additional destructive
+                    // effect. Its restoration intentionally does not require old path/TTL.
+                    requireOwned()
+                    if (!guarded(heldService)) throw IllegalStateException()
+                    val previous = config(change.fromProfileId, change.subscriptionId)
+                    lease?.let(FlowAccountCoordinator.get(app)::requireShopLease)
+                    requireOwned()
+                    if (!targetActivationAttempted && occupied() &&
+                        store.metadata()["activeProfileId"] == change.fromProfileId) {
+                        requireAuthority(change.fromProfileId, previous.first)
+                        return true // A failed first DOWN left the original TUN intact.
+                    }
+                    if (occupied()) {
+                        requireOwned()
+                        if (!guarded(heldService)) throw IllegalStateException()
+                        connection.disconnect(::occupied, ::down)
+                    }
+                    requireOwned()
+                    store.select(change.fromProfileId)
+                    return connection.connect(::occupied) { activate(change.fromProfileId, previous) }
+                }
+            })
         } finally {
-            if (changed && !policy.current(change.generation)) {
-                try { connection.disconnect(::occupied, ::down) } catch (_: Exception) { }
-            }
-            if (changed) policy.complete(change, success) else policy.defer(change)
             val upOrUnknown = try { occupied() } catch (_: Exception) { true }
-            if (changed && !upOrUnknown) {
+            if (outcome?.started == true && !upOrUnknown && policy.current(change.generation) && operationCurrent()) {
                 try { app.stopService(serviceIntent) } catch (_: Exception) { }
             }
             serviceHold.disconnected()
             if (bindRequested) try { app.unbindService(serviceConnection) } catch (_: Exception) { }
-            updates.observeTunnel(upOrUnknown)
+            if (gate.isOwner(token)) updates.observeTunnel(upOrUnknown)
             updates.endConnection(token)
             gate.release(token)
             try { FlowWidget.render(app, if (upOrUnknown) "wireguard" else "disconnected") } catch (_: Exception) { }
