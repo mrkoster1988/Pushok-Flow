@@ -536,4 +536,117 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  for (final mismatch in const ['SHOP_ACCOUNT_CHANGED', 'SHOP_LINK_CHANGED']) {
+    testWidgets('Home rebind for $mismatch requires confirmation and retries once',
+        (tester) async {
+      messenger.setMockMethodCallHandler(_subscriptionChannel, (call) async {
+        if (call.method == 'status') return _shopState(shopState);
+        if (call.method == 'syncShop') {
+          expect(call.arguments, isNull);
+          syncCalls++;
+          if (syncCalls == 1) throw PlatformException(code: mismatch);
+          shopState = 'active';
+          return _shopState(shopState);
+        }
+        if (call.method == 'unlinkShop') {
+          expect(call.arguments, isNull);
+          unlinkCalls++;
+          shopState = 'idle';
+          return _shopState(shopState);
+        }
+        throw MissingPluginException(call.method);
+      });
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(body: SingleChildScrollView(child: PushokAccountCard(
+          isAndroid: true, compactHome: true,
+        ))),
+      ));
+      await pumpReplies(tester);
+      expect(find.byKey(const Key('home_rebind_shop_connection')), findsNothing);
+      await tester.tap(find.byKey(const Key('home_get_config_button')));
+      await pumpReplies(tester);
+      expect(syncCalls, 1);
+      expect(find.byKey(const Key('home_rebind_shop_connection')), findsOneWidget);
+      expect(unlinkCalls, 0, reason: 'Mismatch alone must never clear a binding.');
+      await tester.tap(find.byKey(const Key('home_rebind_shop_connection')));
+      await tester.pump();
+      expect(find.text('Отвязать подключение?'), findsOneWidget);
+      expect(find.textContaining('Подписки и баланс Shop не изменятся.'), findsOneWidget);
+      await tester.tap(find.text('Отмена'));
+      await pumpReplies(tester);
+      expect(unlinkCalls, 0);
+      expect(syncCalls, 1);
+
+      await tester.tap(find.byKey(const Key('home_rebind_shop_connection')));
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('confirm_shop_unlink')));
+      await pumpReplies(tester);
+      expect(unlinkCalls, 1);
+      expect(syncCalls, 2, reason: 'Exactly one fresh Shop sync after confirmed unlink.');
+      expect(preferenceWrites, 0);
+      expect(find.byKey(const Key('home_config_error')), findsNothing);
+      expect(find.byKey(const Key('home_rebind_shop_connection')), findsNothing);
+      expect(find.text('Ваше личное подключение готово'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  testWidgets('Native VPN_ACTIVE rejection preserves old binding, never retries',
+      (tester) async {
+    messenger.setMockMethodCallHandler(_subscriptionChannel, (call) async {
+      if (call.method == 'status') return _shopState(shopState);
+      if (call.method == 'syncShop') {
+        syncCalls++;
+        throw PlatformException(code: 'SHOP_ACCOUNT_CHANGED');
+      }
+      if (call.method == 'unlinkShop') {
+        unlinkCalls++;
+        throw PlatformException(code: 'VPN_ACTIVE');
+      }
+      throw MissingPluginException(call.method);
+    });
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(body: SingleChildScrollView(child: PushokAccountCard(
+        isAndroid: true, compactHome: true,
+      ))),
+    ));
+    await pumpReplies(tester);
+    await tester.tap(find.byKey(const Key('home_get_config_button')));
+    await pumpReplies(tester);
+    await tester.tap(find.byKey(const Key('home_rebind_shop_connection')));
+    await tester.pump();
+    await tester.tap(find.byKey(const Key('confirm_shop_unlink')));
+    await pumpReplies(tester);
+    expect(unlinkCalls, 1);
+    expect(syncCalls, 1, reason: 'No retry when Android reports VPN_ACTIVE.');
+    expect(find.textContaining('отключите подключение Flow'), findsOneWidget);
+    expect(find.byKey(const Key('home_rebind_shop_connection')), findsOneWidget,
+      reason: 'Repair remains available after the user turns the VPN off.');
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('Unrelated Shop failures never offer local binding deletion',
+      (tester) async {
+    messenger.setMockMethodCallHandler(_subscriptionChannel, (call) async {
+      if (call.method == 'status') return _shopState(shopState);
+      if (call.method == 'syncShop') {
+        syncCalls++;
+        throw PlatformException(code: 'SHOP_NETWORK_ERROR');
+      }
+      throw MissingPluginException(call.method);
+    });
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(body: SingleChildScrollView(child: PushokAccountCard(
+        isAndroid: true, compactHome: true,
+      ))),
+    ));
+    await pumpReplies(tester);
+    await tester.tap(find.byKey(const Key('home_get_config_button')));
+    await pumpReplies(tester);
+    expect(find.byKey(const Key('home_config_error')), findsOneWidget);
+    expect(find.byKey(const Key('home_rebind_shop_connection')), findsNothing);
+    expect(unlinkCalls, 0);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
 }
