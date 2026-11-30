@@ -620,7 +620,8 @@ void main() {
     expect(unlinkCalls, 1);
     expect(syncCalls, 1, reason: 'No retry when Android reports VPN_ACTIVE.');
     expect(find.textContaining('отключите подключение Flow'), findsOneWidget);
-    expect(find.byKey(const Key('home_rebind_shop_connection')), findsNothing);
+    expect(find.byKey(const Key('home_rebind_shop_connection')), findsOneWidget,
+      reason: 'Repair remains available after the user turns the VPN off.');
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
