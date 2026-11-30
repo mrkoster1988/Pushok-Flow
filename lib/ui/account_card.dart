@@ -39,6 +39,8 @@ class PushokAccountCardState extends State<PushokAccountCard> with WidgetsBindin
   bool _shopBusy = false;
   String _shopSyncState = 'idle';
   String? _shopError;
+  // A recoverable, native-only owner/link mismatch. Never infer this from text.
+  String? _shopBindingErrorCode;
   int _shopEpoch = 0;
   String? _shopAccountId;
   Timer? _shopAutomaticCooldown;
@@ -273,6 +275,7 @@ class PushokAccountCardState extends State<PushokAccountCard> with WidgetsBindin
           _shopBusy = false;
           _shopSyncState = 'idle';
           _shopError = null;
+          _shopBindingErrorCode = null;
           _shopAutomaticCooldown?.cancel();
           _shopRateLimitCooldown?.cancel();
           _shopPendingPoll?.cancel();
@@ -408,6 +411,7 @@ class PushokAccountCardState extends State<PushokAccountCard> with WidgetsBindin
     setState(() {
       _shopBusy = true;
       _shopError = null;
+      _shopBindingErrorCode = null;
     });
     try {
       final status = _guest ? await _shop.syncGuest() : await _shop.syncShop();
@@ -431,6 +435,9 @@ class PushokAccountCardState extends State<PushokAccountCard> with WidgetsBindin
       if (mounted && _foreground && epoch == _shopEpoch) {
         setState(() {
           _shopError = subscriptionErrorMessage(error);
+          _shopBindingErrorCode = error is PlatformException &&
+                  const {'SHOP_ACCOUNT_CHANGED', 'SHOP_LINK_CHANGED'}.contains(error.code)
+              ? error.code : null;
           if (error is PlatformException && error.code == 'SHOP_RATE_LIMITED') {
             _startShopRateLimitCooldown();
           } else {
@@ -465,17 +472,22 @@ class PushokAccountCardState extends State<PushokAccountCard> with WidgetsBindin
     });
   }
 
-  Future<void> _unlinkShop() async {
+  Future<void> _unlinkShop({bool retryAfter = false}) async {
     if (!mounted || !_foreground || _shopBusy) return;
     final accountId = _status?.profile?.id;
     if (accountId == null) return;
     final accepted = await showDialog<bool>(context: context, builder: (context) => AlertDialog(
       title: const Text('Отвязать подключение?'),
-      content: const SingleChildScrollView(child: Text(
-        'Личная подписка будет удалена только с этого телефона. '
-        'Остальные серверы и настройки аккаунта сохранятся. '
-        'Перед отвязкой отключите туннель. '
-        'Это действие не отзывает уже выданный ключ на сервере Shop.'
+      content: SingleChildScrollView(child: Text(
+        retryAfter
+          ? 'Flow удалит только старое личное подключение с этого телефона '
+            'и попробует получить новое для текущего аккаунта. '
+            'Сначала отключите VPN. Подписки и баланс Shop не изменятся. '
+            'Старые ключи на VPN-сервере не отзываются.'
+          : 'Личная подписка будет удалена только с этого телефона. '
+            'Остальные серверы и настройки аккаунта сохранятся. '
+            'Перед отвязкой отключите туннель. '
+            'Это действие не отзывает уже выданный ключ на сервере Shop.'
       )),
       actions: [
         TextButton(onPressed: () => Navigator.of(context).pop(false),
@@ -488,25 +500,42 @@ class PushokAccountCardState extends State<PushokAccountCard> with WidgetsBindin
     if (accepted != true || !mounted || !_foreground ||
         accountId != _status?.profile?.id || _shopBusy) return;
     final epoch = ++_shopEpoch;
-    setState(() { _shopBusy = true; _shopError = null; });
+    var eligibleForRetry = false;
+    setState(() {
+      _shopBusy = true;
+      _shopError = null;
+      _shopBindingErrorCode = null;
+    });
     try {
+      // Native unlink rejects VPN_ACTIVE and never removes a second account.
       final result = await _shop.unlinkShop();
-      if (mounted && epoch == _shopEpoch) {
+      if (mounted && _foreground && epoch == _shopEpoch &&
+          accountId == _status?.profile?.id) {
         _shopPendingPoll?.cancel();
         setState(() {
           _shopSyncState = result.shopSyncState;
           _shopAutoSync = result.shopAutoSyncEnabled;
           _shopAutomaticCooldown?.cancel();
           _shopRateLimitCooldown?.cancel();
+          _connectRequested = false;  // A rebind never automatically connects a tunnel.
         });
-        widget.onShopSynced?.call();
+        eligibleForRetry = retryAfter && hasActiveAccount && !_guest;
+        if (!eligibleForRetry) widget.onShopSynced?.call();
       }
     } catch (error) {
       if (mounted && epoch == _shopEpoch) {
-        setState(() => _shopError = subscriptionErrorMessage(error));
+        setState(() {
+          _shopError = subscriptionErrorMessage(error);
+          _shopBindingErrorCode = null;
+        });
       }
     } finally {
-      if (mounted && epoch == _shopEpoch) setState(() => _shopBusy = false);
+      if (mounted && epoch == _shopEpoch) {
+        setState(() => _shopBusy = false);
+        if (eligibleForRetry && _foreground && accountId == _status?.profile?.id) {
+          unawaited(_syncShop()); // One explicit retry, following the user's confirmation.
+        }
+      }
     }
   }
 
@@ -773,6 +802,15 @@ class PushokAccountCardState extends State<PushokAccountCard> with WidgetsBindin
         style: const TextStyle(color: PushokPalette.orange, fontSize: 12)),
       if (_shopError != null) Text(_shopError!, key: const Key('home_config_error'), textAlign: TextAlign.center,
         style: const TextStyle(color: PushokPalette.orange, fontSize: 12)),
+      if (connected && _shopBindingErrorCode != null) ...[
+        const SizedBox(height: 8),
+        OutlinedButton.icon(
+          key: const Key('home_rebind_shop_connection'),
+          onPressed: enabled && !_shopBusy
+              ? () => unawaited(_unlinkShop(retryAfter: true)) : null,
+          icon: const Icon(Icons.link_off),
+          label: const Text('Отвязать старое и получить новое подключение')),
+      ],
       if (connected && !(_shopBusy || _busy) && _shopSyncState != 'active') ...[
         const SizedBox(height: 6),
         OutlinedButton.icon(
