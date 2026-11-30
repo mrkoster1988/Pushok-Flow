@@ -480,9 +480,10 @@ class PushokAccountCardState extends State<PushokAccountCard> with WidgetsBindin
       title: const Text('Отвязать подключение?'),
       content: SingleChildScrollView(child: Text(
         retryAfter
-          ? 'Flow удалит только старое личное подключение с этого телефона '
-            'и попробует получить новое для текущего аккаунта. '
-            'Сначала отключите VPN. Подписки и баланс Shop не изменятся. '
+          ? 'Flow удалит только старое подключение с этого телефона и '
+            'попробует получить новое для текущего аккаунта. Сначала отключите VPN. '
+            'Подписки и баланс Shop не изменятся. Если старый профиль принадлежит '
+            'другому аккаунту, право доступа на новый аккаунт не переносится. '
             'Старые ключи на VPN-сервере не отзываются.'
           : 'Личная подписка будет удалена только с этого телефона. '
             'Остальные серверы и настройки аккаунта сохранятся. '
@@ -499,6 +500,7 @@ class PushokAccountCardState extends State<PushokAccountCard> with WidgetsBindin
     ));
     if (accepted != true || !mounted || !_foreground ||
         accountId != _status?.profile?.id || _shopBusy) return;
+    final previousBindingError = _shopBindingErrorCode;
     final epoch = ++_shopEpoch;
     var eligibleForRetry = false;
     setState(() {
@@ -526,7 +528,11 @@ class PushokAccountCardState extends State<PushokAccountCard> with WidgetsBindin
       if (mounted && epoch == _shopEpoch) {
         setState(() {
           _shopError = subscriptionErrorMessage(error);
-          _shopBindingErrorCode = null;
+          // Keep the explicit repair available after an Android VPN_ACTIVE
+          // refusal; an unrelated failure must not offer destructive repair.
+          _shopBindingErrorCode = error is PlatformException &&
+                  error.code == 'VPN_ACTIVE'
+              ? previousBindingError : null;
         });
       }
     } finally {
