@@ -65,6 +65,10 @@ bool _isPlainReleaseText(String text) {
 /// aligned; do not turn test results or publication plans into claims.
 const bundledAppReleaseHistory = <AppReleaseNotes>[
   AppReleaseNotes(versionName: appVersionName, versionCode: appVersionCode, changes: [
+    'Почта Mail включена в рекомендации для прямого доступа при первой настройке.',
+    'В настройках появились группы «Подключение» и «Личное» с пояснениями к каждому разделу.',
+  ]),
+  AppReleaseNotes(versionName: '2.0.19', versionCode: 84, changes: [
     'Кнопка «Открыть в Pushok Flow» в кабинете передаёт подписку прямо в приложение.',
     'Личную ссылку и QR-код можно добавить с главного экрана Flow.',
     'Вход в аккаунт по коду Pushok проходит внутри Flow. Код приходит в уведомлении бота.',

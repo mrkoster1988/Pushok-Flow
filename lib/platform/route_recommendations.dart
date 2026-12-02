@@ -23,6 +23,7 @@ class RecommendationStatus {
   // Local app compatibility fixes also apply to the recommendations filter
   // when an older signed catalogue is cached.
   static const Set<String> compatibilityPackages = {
+    'ru.mail.mailapp',
     'ru.dublgis.dgismobile',
     'ru.gazprombank.android.mobilebank.app',
   };
