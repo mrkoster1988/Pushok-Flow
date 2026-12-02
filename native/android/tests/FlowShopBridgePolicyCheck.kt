@@ -6,6 +6,19 @@ fun main() {
     check(FlowShopBridgePolicy.cabinetTicket(handoff) == validTicket)
     for (bad in listOf(handoff.replace("pushok.shop", "pushok.shop.example"), handoff.replace("#", "?"),
         handoff + "&extra=1")) check(FlowShopBridgePolicy.cabinetTicket(bad) == null)
+    val miniTicket = "pv1." + "a".repeat(43)
+    val miniLink = "https://pushok.shop/flow/connect#ticket=" + miniTicket
+    check(FlowShopBridgePolicy.cabinetTicket(miniLink) == miniTicket)
+    check(FlowShopBridgePolicy.cabinetTicket(miniLink + "x") == null)
+    check(FlowShopBridgePolicy.cabinetTicket(miniLink.replace("pushok.shop", "shop.pushok.shop")) == null)
+    for (path in listOf("sub", "flow/wireguard")) {
+        val url = "https://shop.pushok.shop/$path/" + "f".repeat(43)
+        check(FlowShopBridgePolicy.miniAppFeedUrl(mapOf("subscription_url" to url)) == url)
+        for (invalid in listOf(url + "?url=x", url.replace("shop.pushok.shop", "external.example"),
+            url.replace(path + "/", path + "/device/"))) {
+            check(runCatching { FlowShopBridgePolicy.miniAppFeedUrl(mapOf("subscription_url" to invalid)) }.isFailure)
+        }
+    }
     val feed = "https://shop.pushok.shop/flow/wireguard/" + "a".repeat(43)
     check(FlowShopBridgePolicy.personalFeed(feed))
     check(!FlowShopBridgePolicy.personalFeed(feed + "?other=1"))

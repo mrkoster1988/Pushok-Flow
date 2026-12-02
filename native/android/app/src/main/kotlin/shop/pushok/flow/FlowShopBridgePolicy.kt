@@ -6,6 +6,16 @@ internal class FlowShopFailure(val code: String) : Exception(code)
 internal object FlowShopBridgePolicy {
     const val TICKET_URL = "https://pushok.shop/api/v1/flow/shop-ticket"
     const val EXCHANGE_URL = "https://pushok.shop/shop/api/flow/bridge/exchange"
+    const val MINIAPP_EXCHANGE_URL = "https://shop.pushok.shop/api/flow/miniapp/redeem"
+    private val miniAppTicket = Regex("pv1[.][A-Za-z0-9_-]{43}")
+    private val miniAppFeed = Regex("https://shop[.]pushok[.]shop/(?:sub|flow/wireguard)/[A-Za-z0-9_-]{43}")
+    fun isMiniAppTicket(value: String) = miniAppTicket.matches(value)
+
+    fun miniAppFeedUrl(reply: Map<String, Any?>): String {
+        if (reply.keys != setOf("subscription_url")) invalid()
+        return (reply["subscription_url"] as? String)?.takeIf(miniAppFeed::matches) ?: invalid()
+    }
+
     private val ticket = Regex("psb1\\.[A-Za-z0-9_-]{20,720}\\.[a-f0-9]{64}")
     fun personalFeed(url: String) = Regex(
         "https://(?:pushok[.]shop/shop|shop[.]pushok[.]shop)/flow/wireguard/[A-Za-z0-9_-]{43}"
@@ -20,7 +30,7 @@ internal object FlowShopBridgePolicy {
     fun cabinetTicket(link: String?): String? {
         val prefix = "https://pushok.shop/flow/connect#ticket="
         if (link == null || link.length > 1024 || !link.startsWith(prefix)) return null
-        return link.substring(prefix.length).takeIf(ticket::matches)
+        return link.substring(prefix.length).takeIf { ticket.matches(it) || isMiniAppTicket(it) }
     }
 
     fun requireTicket(value: Map<String, Any?>): String {

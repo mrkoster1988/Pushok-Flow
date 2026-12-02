@@ -25,6 +25,10 @@ internal class FlowShopBridgeClient(context: Context) {
         isCurrent()
         return response
     }
+    fun redeemMiniApp(ticket: String, isCurrent: () -> Unit): String {
+        isCurrent()
+        return FlowShopBridgePolicy.miniAppFeedUrl(mapOf("subscription_url" to response.url))
+    }
     fun telegramAvailable() = true
     fun guest(isCurrent: () -> Unit): FlowShopBridgePolicy.Reply {
         isCurrent()

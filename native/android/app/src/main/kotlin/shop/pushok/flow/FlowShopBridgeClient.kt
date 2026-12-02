@@ -41,6 +41,14 @@ internal class FlowShopBridgeClient(
         return FlowShopBridgePolicy.parseExchange(reply)
     }
 
+    fun redeemMiniApp(ticket: String, isCurrent: () -> Unit): String {
+        if (!FlowShopBridgePolicy.isMiniAppTicket(ticket)) throw FlowShopFailure("SHOP_PROTOCOL_INVALID")
+        val response = post(FlowShopBridgePolicy.MINIAPP_EXCHANGE_URL, mapOf("ticket" to ticket),
+            null, SystemClock.elapsedRealtime(), isCurrent)
+        isCurrent()
+        return FlowShopBridgePolicy.miniAppFeedUrl(response)
+    }
+
     fun telegramAvailable(): Boolean {
         val uri = android.net.Uri.parse("tg://resolve?domain=mtproxy_pushok_bot")
         return android.content.Intent(android.content.Intent.ACTION_VIEW, uri)
@@ -87,7 +95,7 @@ internal class FlowShopBridgeClient(
             isCurrent()
             val url = URL(address)
             if (url.protocol != "https" || url.userInfo != null ||
-                url.host != "pushok.shop" || url.port != -1 ||
+                (url.host != "pushok.shop" && address != FlowShopBridgePolicy.MINIAPP_EXCHANGE_URL) || url.port != -1 ||
                 url.ref != null || url.query != null) throw FlowShopFailure("SHOP_PROTOCOL_INVALID")
             connection = open(url)
             val remote = connection
