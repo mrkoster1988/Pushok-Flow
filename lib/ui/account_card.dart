@@ -12,7 +12,7 @@ enum _LocalAccountClear { cancelLogin, logout, recoverAccount }
 class PushokAccountCard extends StatefulWidget {
   const PushokAccountCard({super.key, required this.isAndroid, this.account,
     this.subscriptions, this.onShopSynced, this.onReadyToConnect,
-    this.onAccountChanged, this.compactHome = false,
+    this.onAccountChanged, this.onImportSubscription, this.compactHome = false,
     this.onOpenCabinet, this.onOpenHub, this.now});
   final bool isAndroid;
   /// A short login -> config flow under the main power button.
@@ -24,6 +24,7 @@ class PushokAccountCard extends StatefulWidget {
   /// Only fires after a confirmed, active Shop feed following the power tap.
   final VoidCallback? onReadyToConnect;
   final ValueChanged<bool>? onAccountChanged;
+  final VoidCallback? onImportSubscription;
   final VoidCallback? onOpenCabinet;
   final VoidCallback? onOpenHub;
   final DateTime Function()? now;
@@ -49,7 +50,10 @@ class PushokAccountCardState extends State<PushokAccountCard> with WidgetsBindin
   bool _connectRequested = false;
   bool _allowGuest = false;
   bool _guest = false;
-  bool _choosingLogin = false;
+  final _loginAccount = TextEditingController();
+  final _loginCode = TextEditingController();
+  String? _sentChallenge;
+  String? _codeNotice;
   FlowAccountStatus? _status;
   String? _error;
   bool _busy = false;
@@ -90,6 +94,8 @@ class PushokAccountCardState extends State<PushokAccountCard> with WidgetsBindin
     _shopRateLimitCooldown?.cancel();
     if (widget.subscriptions == null) _shop.cancelStatusReads();
     _connectRequested = false;
+    _loginAccount.dispose();
+    _loginCode.dispose();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -138,42 +144,84 @@ class PushokAccountCardState extends State<PushokAccountCard> with WidgetsBindin
       if (!_shopBusy) unawaited(_syncShop());
       return;
     }
-    if (_allowGuest && !(_status?.recoveryAvailable ?? false)) {
-      unawaited(_chooseHomeLogin());
-      return;
-    }
-    _openAccountLogin();
-  }
-
-  Future<void> _chooseHomeLogin() async {
-    if (_choosingLogin || _shopBusy) return;
-    _choosingLogin = true;
-    final epoch = _epoch;
-    try {
-      final telegram = await _shop.hasTelegram();
-      if (!mounted || !_foreground || epoch != _epoch || !_connectRequested) return;
-      if (telegram || hasActiveAccount) {
-        _guest = false;
-        if (hasActiveAccount) { await _syncShop(); } else { _openAccountLogin(); }
-      } else {
-        setState(() => _guest = true);
-        await _syncShop();
-      }
-    } catch (e) {
-      if (mounted && _foreground && epoch == _epoch) setState(() => _shopError = subscriptionErrorMessage(e));
-    } finally { _choosingLogin = false; }
-  }
-
-  void _openAccountLogin() {
     if (_status?.recoveryAvailable ?? false) {
       unawaited(_confirmRecovery());
-    } else if (_status?.pending != null && !_expired) {
-      unawaited(_openLogin());
-    } else {
-      // Native beginLogin already opens the Telegram confirmation exactly once
-      // after the pending code is committed. Do not issue a second openLogin.
-      unawaited(_run(_account.beginLogin));
+      return;
     }
+    setState(() { _guest = false; _shopError = null; _error = null; });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _foreground && _connectRequested && !hasActiveAccount) {
+        Scrollable.ensureVisible(context, duration: const Duration(milliseconds: 220));
+      }
+    });
+  }
+
+  Future<void> _submitCode(bool sending) async {
+    final challenge = _status?.pending?.userCode;
+    if (challenge == null || _busy) return;
+    final value = sending ? _loginAccount.text.trim() : _loginCode.text.trim();
+    final pattern = sending ? RegExp(r'^(@[A-Za-z][A-Za-z0-9_]{3,31}|[1-9][0-9]{0,15})$')
+        : RegExp(r'^[0-9]{8}$');
+    if (!pattern.hasMatch(value)) {
+      setState(() => _codeNotice = sending ? 'Введите @имя или числовой Telegram ID.' : 'Введите 8 цифр из уведомления Pushok.');
+      return;
+    }
+    FocusScope.of(context).unfocus();
+    setState(() => _codeNotice = null);
+    final done = await _run(() => sending ? _account.sendLoginCode(value) : _account.confirmLoginCode(value));
+    if (!mounted || !done) return;
+    final status = _status;
+    if (status?.pending?.userCode != challenge) return;
+    setState(() {
+      if (status?.errorCode != null) {
+        _codeNotice = flowAccountErrorMessage(status!.errorCode!);
+      } else if (sending) {
+        _sentChallenge = challenge;
+        _loginAccount.clear();
+      } else {
+        _loginCode.clear();
+      }
+    });
+  }
+
+  Widget _loginOptions(bool enabled) => Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+    if (widget.onImportSubscription != null) OutlinedButton.icon(
+      key: const Key('flow_login_link'), onPressed: enabled ? widget.onImportSubscription : null,
+      icon: const Icon(Icons.qr_code), label: const Text('Личная ссылка или QR-код')),
+    FilledButton.icon(key: const Key('begin_flow_login'), onPressed: enabled ? () {
+      _loginAccount.clear();
+      _loginCode.clear();
+      setState(() { _sentChallenge = null; _codeNotice = null; });
+      unawaited(_run(_account.beginLogin));
+    } : null, icon: const Icon(Icons.pin_outlined), label: const Text('Войти по коду Pushok')),
+  ]);
+
+  Widget _loginForm(FlowAccountPending pending, bool enabled, bool canClear) {
+    final sent = _sentChallenge == pending.userCode;
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      Text(sent ? 'Введите 8 цифр из уведомления бота Pushok. Код действует до 5 минут.'
+          : 'Укажите свой Telegram ID или @имя, чтобы получить код в уведомлении бота Pushok.',
+        key: const Key('flow_account_waiting')),
+      if (!sent) ...[
+        TextField(key: const Key('flow_login_account'), controller: _loginAccount,
+          enabled: enabled, autocorrect: false, enableSuggestions: false,
+          decoration: const InputDecoration(labelText: 'Telegram ID или @имя')),
+        FilledButton(onPressed: enabled ? () => unawaited(_submitCode(true)) : null,
+          child: const Text('Получить код')),
+        TextButton(onPressed: enabled ? () => setState(() { _sentChallenge = pending.userCode; _codeNotice = null; }) : null,
+          child: const Text('Уже есть код для этого запроса')),
+      ] else ...[
+        TextField(key: const Key('flow_login_otp'), controller: _loginCode, enabled: enabled,
+          keyboardType: TextInputType.number, obscureText: true, autocorrect: false, enableSuggestions: false,
+          maxLength: 8, decoration: const InputDecoration(labelText: 'Код Pushok')),
+        FilledButton(onPressed: enabled ? () => unawaited(_submitCode(false)) : null,
+          child: const Text('Подтвердить вход')),
+      ],
+      if (_codeNotice != null) Text(_codeNotice!),
+      TextButton(key: Key(widget.compactHome ? 'home_cancel_login' : 'cancel_flow_login'),
+        onPressed: canClear ? () => unawaited(_clearAccount(_LocalAccountClear.cancelLogin, userCode: pending.userCode)) : null,
+        child: const Text('Отменить вход')),
+    ], key: Key(widget.compactHome ? 'home_account_code' : 'flow_account_code'));
   }
 
   void openRenewal() => unawaited(_openShop());
@@ -587,7 +635,7 @@ class PushokAccountCardState extends State<PushokAccountCard> with WidgetsBindin
         label: Text(_shopBusy ? 'Получаем личное подключение…' : 'Получить моё подключение'),
       ),
       const SizedBox(height: 7),
-      Text(_shopStateText(), key: const Key('shop_sync_state'),
+      if (_shopError == null) Text(_shopStateText(), key: const Key('shop_sync_state'),
         style: const TextStyle(color: PushokPalette.muted)),
       if (_shopError != null) Padding(padding: const EdgeInsets.only(top: 6),
         child: Text(_shopError!, key: const Key('shop_sync_error'),
@@ -619,13 +667,6 @@ class PushokAccountCardState extends State<PushokAccountCard> with WidgetsBindin
     }
   }
 
-  Future<void> _openLogin() async {
-    await _run(() async {
-      await _account.openLogin();
-      return _account.status();
-    });
-  }
-
   Future<void> _clearAccount(_LocalAccountClear clearing, {String? userCode}) async {
     final cancelCode = userCode ?? _cancellingUserCode;
     if (clearing == _LocalAccountClear.cancelLogin && cancelCode == null) return;
@@ -634,6 +675,9 @@ class PushokAccountCardState extends State<PushokAccountCard> with WidgetsBindin
     _shopRateLimitCooldown?.cancel();
     _shopPendingPoll?.cancel();
     _connectRequested = false;
+    _loginAccount.clear();
+    _loginCode.clear();
+    _codeNotice = null;
     await _run(switch (clearing) {
       _LocalAccountClear.logout => _account.logout,
       _LocalAccountClear.recoverAccount => _account.recoverLocalAccount,
@@ -674,8 +718,7 @@ class PushokAccountCardState extends State<PushokAccountCard> with WidgetsBindin
     showDialog<void>(context: context, builder: (context) => AlertDialog(
       title: const Text('Аккаунт Pushok'),
       content: const SingleChildScrollView(child: Text(
-        'Вход использует существующий аккаунт MTProxy. Подтвердите запрос '
-        'в его кабинете и сравните код с кодом в Flow.\n\n'
+        'Вход использует существующий аккаунт MTProxy. Введите код из уведомления Pushok прямо в Flow.\n\n'
         'Flow получает имя, роль, признак подтверждения телефона и баланс '
         'кабинета MTProxy. Списание денег и управление рекламой отсюда недоступны. '
         'Сессия действует 12 часов.\n\n'
@@ -738,7 +781,9 @@ class PushokAccountCardState extends State<PushokAccountCard> with WidgetsBindin
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       // The power button starts login and provisioning. No separate large
       // authorization panel or second required "Get config" tap.
-      if (!connected && status != null && !status.recoveryAvailable &&
+      if (!connected && pending == null && _connectRequested && !_guest && status != null && !status.recoveryAvailable)
+        _loginOptions(enabled),
+      if (!connected && pending == null && (!_connectRequested || _allowGuest) && status != null && !status.recoveryAvailable &&
           !(_guest && _shopSyncState == 'active'))
         TextButton.icon(
           key: const Key('home_guest_without_telegram'),
@@ -748,29 +793,9 @@ class PushokAccountCardState extends State<PushokAccountCard> with WidgetsBindin
             unawaited(_syncShop());
           } : null,
           icon: const Icon(Icons.hourglass_bottom, size: 16),
-          label: const Text('Без входа в Telegram · 7 дней'),
+          label: const Text('Без входа · 7 дней'),
         ),
-      if (pending != null && !_guest) PushokPanel(child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          const Text('Подтвердите вход в кабинете MTProxy. Сверьте код:', textAlign: TextAlign.center,
-            style: TextStyle(color: PushokPalette.muted, fontSize: 12)),
-          const SizedBox(height: 8),
-          SelectableText(pending.displayCode,
-            key: const Key('home_account_code'),
-            textAlign: TextAlign.center,
-            style: const TextStyle(color: PushokPalette.glowCyan,
-              fontSize: 18, fontWeight: FontWeight.w800, letterSpacing: 1)),
-          TextButton(
-            key: const Key('home_reopen_login'),
-            onPressed: enabled ? () => unawaited(_openLogin()) : null,
-            child: const Text('Открыть подтверждение')),
-          TextButton(
-            key: const Key('home_cancel_login'),
-            onPressed: enabled ? () => unawaited(_clearAccount(
-              _LocalAccountClear.cancelLogin, userCode: pending.userCode)) : null,
-            child: const Text('Отменить вход')),
-        ],
-      )),
+      if (pending != null && !_guest) PushokPanel(child: _loginForm(pending, enabled, _foreground)),
       if (_busy || _shopBusy) ...[
         // Use a determinate checkpoint until the native operation resolves.
         // An indeterminate ticker would animate forever when Android is waiting
@@ -782,7 +807,7 @@ class PushokAccountCardState extends State<PushokAccountCard> with WidgetsBindin
           textAlign: TextAlign.center,
           style: const TextStyle(color: PushokPalette.muted, fontSize: 12)),
       ],
-      if (_guest && !connected && !_shopBusy && _shopSyncState != 'idle')
+      if (_guest && !connected && !_shopBusy && _shopError == null && _shopSyncState != 'idle')
         Text(switch (_shopSyncState) {
           'active' => 'Гостевой доступ на 7 суток',
           'pending' => 'Готовим гостевое подключение на 7 суток…',
@@ -790,7 +815,7 @@ class PushokAccountCardState extends State<PushokAccountCard> with WidgetsBindin
           'revoked' => 'Гостевой доступ отозван.',
           _ => 'Гостевой доступ сейчас недоступен.',
         }, textAlign: TextAlign.center),
-      if (connected && !_shopBusy && _shopSyncState != 'idle') ...[
+      if (connected && !_shopBusy && _shopError == null && _shopSyncState != 'idle') ...[
         const SizedBox(height: 6),
         Text(switch (_shopSyncState) {
           'active' => 'Ваше личное подключение готово',
@@ -918,33 +943,10 @@ class PushokAccountCardState extends State<PushokAccountCard> with WidgetsBindin
           ),
           _shopControls(enabled),
         ],
-      ] else if (pending != null) ...[
-        const Text('Подтвердите вход в кабинете MTProxy и вернитесь в Flow.'),
-        const SizedBox(height: 12),
-        const Text('Код должен совпадать в обоих приложениях:', style: TextStyle(color: PushokPalette.muted)),
-        const SizedBox(height: 6),
-        SelectableText(pending.displayCode, key: const Key('flow_account_code'),
-          style: const TextStyle(color: PushokPalette.teal, fontSize: 21,
-            fontWeight: FontWeight.w700, letterSpacing: 1)),
-        const SizedBox(height: 10),
-        const Text('Ожидаем подтверждения…', key: Key('flow_account_waiting'),
-          style: TextStyle(color: PushokPalette.muted)),
-        const SizedBox(height: 10),
-        OutlinedButton.icon(key: const Key('reopen_flow_login'),
-          onPressed: enabled ? () => unawaited(_openLogin()) : null,
-          icon: const Icon(Icons.open_in_new), label: const Text('Открыть подтверждение')),
-        TextButton(key: const Key('cancel_flow_login'),
-          onPressed: canClear ? () => unawaited(_clearAccount(
-            _LocalAccountClear.cancelLogin, userCode: pending.userCode)) : null,
-          child: const Text('Отменить вход')),
-      ] else ...[
-        const Text('Войдите в свой кабинет MTProxy. Если кабинет уже открыт в браузере, достаточно подтвердить вход.',
-          style: TextStyle(color: PushokPalette.muted)),
-        const SizedBox(height: 12),
-        FilledButton.icon(key: const Key('begin_flow_login'),
-          onPressed: enabled && status != null ? () => unawaited(_run(_account.beginLogin)) : null,
-          icon: const Icon(Icons.login), label: const Text('Войти через MTProxy')),
-      ],
+      ] else if (pending != null)
+        _loginForm(pending, enabled, canClear)
+      else
+        _loginOptions(enabled && status != null),
       if (recoveryAvailable && clearing != _LocalAccountClear.recoverAccount) ...[
         const SizedBox(height: 12),
         FilledButton.icon(key: const Key('recover_flow_account'),

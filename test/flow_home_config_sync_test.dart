@@ -145,7 +145,7 @@ void main() {
   });
 
 
-  testWidgets('A phone without a Telegram handler gets one guest connection from Home', (tester) async {
+  testWidgets('A signed-out phone chooses the guest connection explicitly', (tester) async {
     final key = GlobalKey<PushokAccountCardState>();
     final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     var claims = 0;
@@ -165,6 +165,9 @@ void main() {
       key:key, isAndroid:true, compactHome:true, onReadyToConnect:()=>ready++))));
     for (var i=0;i<4;i++) await tester.pump();
     key.currentState!.requestConnection(allowGuest:true);
+    await pumpReplies(tester);
+    expect(claims, 0);
+    await tester.tap(find.byKey(const Key('home_guest_without_telegram')));
     for (var i=0;i<5;i++) await tester.pump();
     expect(claims,1);
     expect(find.textContaining('Готовим гостевое'),findsOneWidget);
@@ -205,7 +208,7 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('One power intent opens Telegram confirmation and continues after login',
+  testWidgets('Power offers local QR or code and continues after code verification',
       (tester) async {
     final key = GlobalKey<PushokAccountCardState>();
     var phase = 'signed_out';
@@ -224,6 +227,11 @@ void main() {
       if (call.method == 'beginLogin') {
         begins++;
         phase = 'pending';
+      }
+      if (call.method == 'sendLoginCode') expect(call.arguments, {'account': '@fixture'});
+      if (call.method == 'confirmLoginCode') {
+        expect(call.arguments, {'code': '01234567'});
+        phase = 'connected';
       }
       if (phase == 'connected') return _connectedAccount();
       return {
@@ -246,27 +254,28 @@ void main() {
     });
     await tester.pumpWidget(MaterialApp(home: Scaffold(
       body: PushokAccountCard(key: key, isAndroid: true, compactHome: true,
-        onReadyToConnect: () => ready++),
+        onImportSubscription: () {}, onReadyToConnect: () => ready++),
     )));
     for (var i = 0; i < 5; i++) await tester.pump();
     expect(begins, 0);
     expect(syncCalls, 0);
     key.currentState!.requestConnection();
     for (var i = 0; i < 4; i++) await tester.pump();
+    expect(begins, 0);
+    expect(find.byKey(const Key('flow_login_link')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('begin_flow_login')));
+    await pumpReplies(tester);
     expect(begins, 1);
-    expect(opened, 0, reason: 'Native beginLogin opens Telegram; Flutter must not launch it again.');
+    expect(opened, 0);
     expect(syncCalls, 0);
-    expect(find.byKey(const Key('home_account_code')), findsOneWidget);
-    expect(find.byKey(const Key('home_authorize_button')), findsNothing);
+    await tester.enterText(find.byKey(const Key('flow_login_account')), '@fixture');
+    await tester.tap(find.text('Получить код'));
+    await pumpReplies(tester);
+    await tester.enterText(find.byKey(const Key('flow_login_otp')), '01234567');
+    await tester.tap(find.text('Подтвердить вход'));
+    await pumpReplies(tester);
     expect(requests, greaterThan(0));
-
-    // A verified native login is read after the user returns from Telegram.
-    phase = 'connected';
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
-    await tester.pump();
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-    for (var i = 0; i < 8; i++) await tester.pump();
-    expect(begins, 1, reason: 'Returning must reuse the same approved login.');
+    expect(opened, 0);
     expect(syncCalls, 1, reason: 'Approved identity automatically fetches Shop feed.');
     expect(ready, 1, reason: 'The large power button may connect only after a verified feed.');
     await tester.pumpWidget(const SizedBox.shrink());

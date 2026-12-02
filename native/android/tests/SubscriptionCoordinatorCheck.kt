@@ -539,7 +539,8 @@ private fun shopRequiresAnAccountAndCannotLeakOrDuplicateExistingSubscriptions()
                 error("Other Shop account replaced the previous owner")
             } catch (failure: FlowShopFailure) { check(failure.code == "SHOP_ACCOUNT_CHANGED") }
             check(!binding.binding().toString().contains(address))
-            binding.unlink(f.store)
+            // Older versions could leave this marker after deleting the matching record.
+            check(f.invoke("syncShop").status()["shopSyncState"] == "disabled")
             check(binding.binding() == null)
         } finally {
             state.current = previous
@@ -577,7 +578,7 @@ private fun authenticatedCachedFeedMigratesAndKeepsAccountOwnership() {
             check(FlowShopBridgeClient.requests == 0 && f.store.subscriptionRecords().first().revision == 2L)
             account.current = FlowShopSessionLease("10000000-0000-4000-8000-000000000002", "pfa_" + "2".repeat(64))
             check(f.invoke("syncShop").code == "SHOP_ACCOUNT_CHANGED")
-            f.invoke("unlinkShop").status()
+            f.invoke("deleteSubscription", mapOf("id" to f.ids[0])).status()
             check(binding.binding() == null)
             check(f.store.subscriptionRecords().map { it.id } == listOf(f.ids[1]))
         } finally {

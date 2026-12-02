@@ -29,6 +29,10 @@ internal class FlowShopBridgeClient(
             mapOf("consent" to true), accessToken, start, isCurrent)
         val ticket = FlowShopBridgePolicy.requireTicket(ticketResponse)
         isCurrent()
+        return redeem(ticket, start, isCurrent)
+    }
+
+    fun redeem(ticket: String, start: Long = SystemClock.elapsedRealtime(), isCurrent: () -> Unit): FlowShopBridgePolicy.Reply {
         // Access is bound to the server-verified Pushok account, not a phone.
         // The one-time ticket is the only identity proof; no client_id is sent.
         val reply = post(FlowShopBridgePolicy.EXCHANGE_URL,

@@ -88,7 +88,9 @@ def patch_manifest(path: Path) -> None:
         ANDROID + "name": "flutter_deeplinking_enabled", ANDROID + "value": "false",
     })
     for intent_filter in list(main_activity.findall("intent-filter")):
-        if any(item.get(ANDROID + "scheme") == "pushokflow" for item in intent_filter.findall("data")):
+        if any(item.get(ANDROID + "scheme") == "pushokflow" or
+               (item.get(ANDROID + "host") == "pushok.shop" and item.get(ANDROID + "path") == "/flow/connect")
+               for item in intent_filter.findall("data")):
             main_activity.remove(intent_filter)
     subscription_filter = ET.SubElement(main_activity, "intent-filter")
     ET.SubElement(subscription_filter, "action", {ANDROID + "name": "android.intent.action.VIEW"})
@@ -97,6 +99,13 @@ def patch_manifest(path: Path) -> None:
     ET.SubElement(subscription_filter, "data", {
         ANDROID + "scheme": "pushokflow", ANDROID + "host": "subscription",
     })
+
+    verified = ET.SubElement(main_activity, "intent-filter", {ANDROID + "autoVerify": "true"})
+    ET.SubElement(verified, "action", {ANDROID + "name": "android.intent.action.VIEW"})
+    for category in ("DEFAULT", "BROWSABLE"):
+        ET.SubElement(verified, "category", {ANDROID + "name": "android.intent.category." + category})
+    ET.SubElement(verified, "data", {ANDROID + "scheme": "https", ANDROID + "host": "pushok.shop",
+                                     ANDROID + "path": "/flow/connect"})
 
     # The WireGuard AAR contributes its VPN service via manifest merging.
     # Remove old app declarations, including self-closing service elements.

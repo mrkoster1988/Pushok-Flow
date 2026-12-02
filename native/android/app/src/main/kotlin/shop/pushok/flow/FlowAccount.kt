@@ -2,16 +2,12 @@ package shop.pushok.flow
 
 import android.app.Activity
 import android.content.Context
-import android.content.Intent
-import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodChannel
-import java.lang.ref.WeakReference
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicLong
 
 /** Native-only account authority. No Activity owns credentials, network state or encrypted records. */
 internal class FlowAccountCoordinator private constructor(context: Context) {
@@ -144,11 +140,8 @@ internal class FlowShopSessionLease(
 
 /** The channel exposes only validated metadata and fixed public-code handoffs. */
 class FlowAccount(activity: Activity) {
-    private val activityReference = WeakReference(activity)
     private val coordinator = FlowAccountCoordinator.get(activity.applicationContext)
     private val disposed = AtomicBoolean(false)
-    private val foreground = AtomicBoolean(true)
-    private val foregroundEpoch = AtomicLong(0)
     private val results = mutableSetOf<MethodChannel.Result>()
     private var channel: MethodChannel? = null
 
@@ -158,12 +151,17 @@ class FlowAccount(activity: Activity) {
         channel?.setMethodCallHandler(null)
         channel = MethodChannel(messenger, "shop.pushok.flow/account").also { value ->
             value.setMethodCallHandler { call, result ->
-                val cancelUserCode = try {
+                val input = try {
                     if (call.method == "cancelLogin") {
                         val arguments = call.arguments as? Map<*, *> ?: throw FlowAccountFailure("FLOW_PROTOCOL_UNSUPPORTED")
                         if (arguments.keys != setOf("userCode")) throw FlowAccountFailure("FLOW_PROTOCOL_UNSUPPORTED")
                         FlowAccountPolicy.requireUserCode(arguments["userCode"] as? String
                             ?: throw FlowAccountFailure("FLOW_PROTOCOL_UNSUPPORTED"))
+                    } else if (call.method in setOf("sendLoginCode", "confirmLoginCode")) {
+                        val key = if (call.method == "sendLoginCode") "account" else "code"
+                        val arguments = call.arguments as? Map<*, *> ?: throw FlowAccountFailure("FLOW_PROTOCOL_UNSUPPORTED")
+                        if (arguments.keys != setOf(key)) throw FlowAccountFailure("FLOW_PROTOCOL_UNSUPPORTED")
+                        arguments[key] as? String ?: throw FlowAccountFailure("FLOW_PROTOCOL_UNSUPPORTED")
                     } else {
                         if (call.arguments != null) throw FlowAccountFailure("FLOW_PROTOCOL_UNSUPPORTED")
                         null
@@ -174,22 +172,18 @@ class FlowAccount(activity: Activity) {
                 }
                 when (call.method) {
                     "status" -> request(result) { done -> coordinator.status(done) }
-                    "beginLogin", "pollLogin", "cancelLogin", "refresh", "logout", "recoverLocalAccount" -> {
-                        val launchEpoch = foregroundEpoch.get()
-                        request(result, openAfter = call.method == "beginLogin", launchEpoch = launchEpoch) { done ->
-                            coordinator.perform(this, call.method, cancelUserCode, done)
+                    "beginLogin", "sendLoginCode", "confirmLoginCode", "pollLogin", "cancelLogin", "refresh", "logout", "recoverLocalAccount" -> {
+                        request(result) { done ->
+                            coordinator.perform(this, call.method, input, done)
                         }
                     }
-                    "openLogin" -> openLogin(result)
                     else -> result.notImplemented()
                 }
             }
         }
     }
     fun setForeground(value: Boolean) {
-        if (!value) foregroundEpoch.incrementAndGet()
         val active = value && !disposed.get()
-        foreground.set(active)
         coordinator.setForeground(this, active)
     }
     fun dispose() {
@@ -200,55 +194,12 @@ class FlowAccount(activity: Activity) {
         val pending = results.toList()
         results.clear()
         pending.forEach { it.success(coordinator.metadata("FLOW_INTERRUPTED")) }
-        activityReference.clear()
     }
-    private fun request(result: MethodChannel.Result, openAfter: Boolean = false,
-        launchEpoch: Long = foregroundEpoch.get(), launch: ((Map<String, Any?>) -> Unit) -> Unit) {
+    private fun request(result: MethodChannel.Result, launch: ((Map<String, Any?>) -> Unit) -> Unit) {
         if (disposed.get()) { result.success(coordinator.metadata("FLOW_INTERRUPTED")); return }
         results.add(result)
         launch { status ->
-            if (!results.remove(result) || disposed.get()) return@launch
-            var output = status
-            if (openAfter && foreground.get() && foregroundEpoch.get() == launchEpoch &&
-                status["state"] == "pending" && status["errorCode"] == null) {
-                try { open(status, launchEpoch) }
-                catch (failure: FlowAccountFailure) { output = status + ("errorCode" to failure.code) }
-                catch (_: Exception) { output = status + ("errorCode" to "FLOW_LOGIN_OPEN_FAILED") }
-            }
-            result.success(output)
+            if (results.remove(result) && !disposed.get()) result.success(status)
         }
-    }
-    private fun openLogin(result: MethodChannel.Result) {
-        if (disposed.get()) { result.error("FLOW_INTERRUPTED", "Открытие прервано", null); return }
-        val launchEpoch = foregroundEpoch.get()
-        results.add(result)
-        // Opening a confirmation is an action. Lease it through the same epoch
-        // as login/cancel/logout so a queued status callback cannot reopen a
-        // request after cancellation or replacement has already won.
-        coordinator.perform(this, "status") { status ->
-            if (!results.remove(result) || disposed.get()) return@perform
-            try { open(status, launchEpoch); result.success(null) }
-            catch (failure: FlowAccountFailure) { result.error(failure.code, "Не удалось открыть подтверждение", null) }
-            catch (_: Exception) { result.error("FLOW_LOGIN_OPEN_FAILED", "Не удалось открыть подтверждение", null) }
-        }
-    }
-    private fun open(status: Map<String, Any?>, launchEpoch: Long) {
-        (status["errorCode"] as? String)?.let { throw FlowAccountFailure(it) }
-        if (status["busy"] == true) throw FlowAccountFailure("FLOW_BUSY")
-        val pending = status["pending"] as? Map<*, *> ?: throw FlowAccountFailure("FLOW_LOGIN_EXPIRED")
-        val code = pending["userCode"] as? String ?: throw FlowAccountFailure("FLOW_LOGIN_EXPIRED")
-        val expires = pending["expiresAt"] as? Long ?: throw FlowAccountFailure("FLOW_LOGIN_EXPIRED")
-        if (expires <= System.currentTimeMillis()) throw FlowAccountFailure("FLOW_LOGIN_EXPIRED")
-        val activity = activityReference.get()
-        if (disposed.get() || !foreground.get() || foregroundEpoch.get() != launchEpoch ||
-            activity == null || activity.isFinishing || activity.isDestroyed) throw FlowAccountFailure("FLOW_INTERRUPTED")
-        try {
-            activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(FlowAccountPolicy.telegram(code))))
-            return
-        } catch (_: android.content.ActivityNotFoundException) {
-            // An explicit sign-in from settings may still use a previously enrolled passkey.
-        } catch (_: Exception) { throw FlowAccountFailure("FLOW_LOGIN_OPEN_FAILED") }
-        try { activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(FlowAccountPolicy.browser(code)))) }
-        catch (_: Exception) { throw FlowAccountFailure("FLOW_LOGIN_OPEN_FAILED") }
     }
 }

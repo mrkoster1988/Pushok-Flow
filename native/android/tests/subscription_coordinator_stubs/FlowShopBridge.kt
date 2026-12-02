@@ -21,6 +21,10 @@ internal class FlowShopBridgeClient(context: Context) {
         var response = FlowShopBridgePolicy.Reply("disabled", null)
         var requests = 0
     }
+    fun redeem(ticket: String, isCurrent: () -> Unit): FlowShopBridgePolicy.Reply {
+        isCurrent()
+        return response
+    }
     fun telegramAvailable() = true
     fun guest(isCurrent: () -> Unit): FlowShopBridgePolicy.Reply {
         isCurrent()

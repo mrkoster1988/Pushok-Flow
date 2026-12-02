@@ -790,9 +790,12 @@ class _FlowHomeState extends State<FlowHome> with WidgetsBindingObserver {
         _pendingSubscriptionLinkIntentEpoch = current() ? intentEpoch : null;
         if (current()) { tab = 2; _settingsOpen = true; _settingsLanding = false; }
       });
+    } on PlatformException catch (error) {
+      if (current() && error.code == 'SHOP_IMPORT_UNAVAILABLE') {
+        _showNotice('Ссылка больше недоступна. В карточке подписки снова нажмите «Открыть в Pushok Flow».');
+      }
     } catch (_) {
-      // A broken external link cannot reveal native message/details or replace
-      // an existing saved subscription. A later explicit link can be retried.
+      // Ignore malformed external inputs without displaying credentials.
     } finally {
       if (_pendingSubscriptionReading == request) _pendingSubscriptionReading = null;
     }
@@ -804,7 +807,7 @@ class _FlowHomeState extends State<FlowHome> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _addSubscription({SubscriptionDraft? draft}) async {
+  Future<void> _addSubscription({SubscriptionDraft? draft, bool fromHome = false}) async {
     if (!_canManageProfiles || _subscriptionsBusy || _subscriptions == null ||
         _subscriptions!.busy) return;
     if (_subscriptions!.subscriptions.length >= SubscriptionStatus.maxSubscriptions) {
@@ -891,6 +894,11 @@ class _FlowHomeState extends State<FlowHome> with WidgetsBindingObserver {
       }
     }
     if (saved == true && mounted && _foreground) {
+      if (fromHome) {
+        setState(() => connectionError = null);
+        _showNotice('Профиль сохранён. Нажмите «Подключить».');
+        return;
+      }
       setState(() { tab = 2; _settingsOpen = true; _settingsLanding = false; });
       _showNotice(profileSaved
           ? 'Профиль добавлен. Выберите сервер и подключитесь на главной.'
@@ -1764,6 +1772,7 @@ class _FlowHomeState extends State<FlowHome> with WidgetsBindingObserver {
         key: _homeAccountKey,
         isAndroid: _isAndroid,
         compactHome: true,
+        onImportSubscription: () => _addSubscription(fromHome: true),
         onAccountChanged: (value) {
           if (mounted && _homeAccountAuthorized != value) {
             setState(() => _homeAccountAuthorized = value);
@@ -1938,6 +1947,7 @@ class _FlowHomeState extends State<FlowHome> with WidgetsBindingObserver {
   ]);
   Widget profile() => ListView(children: [
     PushokAccountCard(isAndroid: _isAndroid,
+      onImportSubscription: () => _addSubscription(),
       onShopSynced: () {
         unawaited(_readSubscriptions());
         unawaited(_refreshProfileStatus());
