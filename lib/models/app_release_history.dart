@@ -65,6 +65,13 @@ bool _isPlainReleaseText(String text) {
 /// aligned; do not turn test results or publication plans into claims.
 const bundledAppReleaseHistory = <AppReleaseNotes>[
   AppReleaseNotes(versionName: appVersionName, versionCode: appVersionCode, changes: [
+    'Вход по коду Pushok проходит внутри Flow — без открытия Telegram или браузера.',
+    'QR-код и личная ссылка больше не смешаны с авторизацией. Если код не пришёл, можно указать другой аккаунт в Flow.',
+    'Гостевой доступ на 7 дней отделён от входа в аккаунт; после гостевого подключения доступен вход в аккаунт.',
+    'Бессрочная подписка отображается как «Без срока», без даты 9999 года.',
+    'Кнопка VPN Mini App по-прежнему открывает Flow и запускает выбранную подписку.',
+  ]),
+  AppReleaseNotes(versionName: '2.0.23', versionCode: 88, changes: [
     'Кнопка «Подключить» в VPN Mini App открывает Flow, выбирает профиль вашей подписки и запускает VPN.',
     'Если Android впервые запрашивает разрешение на VPN, подтвердите его в системном окне.',
   ]),

@@ -238,13 +238,16 @@ void main() {
       expect(flowAccountErrorMessage(error), isNot(contains('PRIVATE')));
     }
     expect(flowAccountErrorMessage('FLOW_LOGOUT_REMOTE_FAILED'), contains('На этом устройстве вход завершён'));
-    expect(flowAccountErrorMessage('FLOW_SERVICE_UNAVAILABLE'), contains('существующий кабинет MTProxy'));
+    expect(flowAccountErrorMessage('FLOW_SERVICE_UNAVAILABLE'), contains('Повторите попытку позже'));
   });
 
   testWidgets('Opening profile does not begin login; explicit login requests a first-party code within Flow', (tester) async {
     await _withCard(tester, () async {
       expect(bridge.count('status'), 1);
       expect(bridge.count('beginLogin'), 0);
+      expect(find.byKey(const Key('flow_login_link')), findsNothing);
+      expect(find.byKey(const Key('open_pushok_account')), findsNothing,
+        reason: 'Unauthenticated users must not be sent to a browser or Telegram to sign in.');
       await tester.tap(find.byKey(const Key('begin_flow_login')));
       await tester.pumpAndSettle();
       expect(bridge.count('beginLogin'), 1);
@@ -258,6 +261,24 @@ void main() {
       expect(find.byKey(const Key('flow_account_code')), findsNothing);
       await tester.pump(const Duration(seconds: 10));
       expect(bridge.count('pollLogin'), 0);
+    });
+  });
+
+  testWidgets('A missing code can switch accounts without opening another app', (tester) async {
+    await _withCard(tester, () async {
+      await tester.tap(find.byKey(const Key('begin_flow_login')));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byKey(const Key('flow_login_account')), '@fixture');
+      await tester.tap(find.text('Получить код'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('flow_login_otp')), findsOneWidget);
+      expect(find.textContaining('Flow останется открыт'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('change_flow_login_account')));
+      await tester.pumpAndSettle();
+      expect(bridge.count('beginLogin'), 2);
+      expect(find.byKey(const Key('flow_login_account')), findsOneWidget);
+      expect(find.byKey(const Key('flow_login_otp')), findsNothing);
+      expect(find.byKey(const Key('open_pushok_account')), findsNothing);
     });
   });
 
@@ -792,16 +813,15 @@ void main() {
     });
   });
 
-  testWidgets('Bridge failure leaves existing cabinet action usable without leaking details', (tester) async {
+  testWidgets('Bridge failure keeps sign-in in Flow without leaking details', (tester) async {
     bridge.statusError = MissingPluginException('PRIVATE_NATIVE_DETAILS');
     var opened = 0;
     await _withCard(tester, () async {
       expect(find.textContaining('PRIVATE'), findsNothing);
       expect(find.byKey(const Key('flow_account_error')), findsOneWidget);
       expect(tester.widget<FilledButton>(find.byKey(const Key('begin_flow_login'))).onPressed, isNull);
-      await tester.ensureVisible(find.byKey(const Key('open_pushok_account')));
-      await tester.tap(find.byKey(const Key('open_pushok_account')));
-      expect(opened, 1);
+      expect(find.byKey(const Key('open_pushok_account')), findsNothing);
+      expect(opened, 0);
     }, onOpenCabinet: () => opened++);
   });
 
@@ -821,7 +841,8 @@ void main() {
         });
         await _withCard(tester, () async {
           expect(tester.takeException(), isNull);
-          await tester.ensureVisible(find.byKey(const Key('open_pushok_account')));
+          expect(find.byKey(const Key('open_pushok_account')),
+              state == 'connected' ? findsOneWidget : findsNothing);
           expect(tester.takeException(), isNull);
         }, size: size, textScale: 1.5);
       });

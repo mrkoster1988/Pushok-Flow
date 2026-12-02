@@ -12,7 +12,7 @@ enum _LocalAccountClear { cancelLogin, logout, recoverAccount }
 class PushokAccountCard extends StatefulWidget {
   const PushokAccountCard({super.key, required this.isAndroid, this.account,
     this.subscriptions, this.onShopSynced, this.onReadyToConnect,
-    this.onAccountChanged, this.onImportSubscription, this.compactHome = false,
+    this.onAccountChanged, this.compactHome = false,
     this.onOpenCabinet, this.onOpenHub, this.now});
   final bool isAndroid;
   /// A short login -> config flow under the main power button.
@@ -24,7 +24,6 @@ class PushokAccountCard extends StatefulWidget {
   /// Only fires after a confirmed, active Shop feed following the power tap.
   final VoidCallback? onReadyToConnect;
   final ValueChanged<bool>? onAccountChanged;
-  final VoidCallback? onImportSubscription;
   final VoidCallback? onOpenCabinet;
   final VoidCallback? onOpenHub;
   final DateTime Function()? now;
@@ -109,7 +108,7 @@ class PushokAccountCardState extends State<PushokAccountCard> with WidgetsBindin
     _viewTimer?.cancel();
     _shopPendingPoll?.cancel();
     _foreground = state == AppLifecycleState.resumed;
-    // A response from before switching to Telegram must not overwrite the
+    // A response from before the app was backgrounded must not overwrite the
     // fresh, durable native snapshot read on return.
     _busy = false;
     if (_foreground && widget.isAndroid) unawaited(_read());
@@ -124,7 +123,7 @@ class PushokAccountCardState extends State<PushokAccountCard> with WidgetsBindin
 
   /// Called by the large power button when the selected profile belongs to
   /// Shop or no profile is installed. The login request is user-initiated;
-  /// returning from Telegram continues the same short-lived connection intent.
+  /// confirming its code in Flow continues the same short-lived connection intent.
   void requestConnection({bool allowGuest = false}) {
     if (!mounted || !_foreground || !widget.isAndroid || _clearingAccount != null) return;
     _connectionIntentGeneration++;
@@ -185,22 +184,34 @@ class PushokAccountCardState extends State<PushokAccountCard> with WidgetsBindin
   }
 
   Widget _loginOptions(bool enabled) => Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-    if (widget.onImportSubscription != null) OutlinedButton.icon(
-      key: const Key('flow_login_link'), onPressed: enabled ? widget.onImportSubscription : null,
-      icon: const Icon(Icons.qr_code), label: const Text('Личная ссылка или QR-код')),
     FilledButton.icon(key: const Key('begin_flow_login'), onPressed: enabled ? () {
       _loginAccount.clear();
       _loginCode.clear();
-      setState(() { _sentChallenge = null; _codeNotice = null; });
+      setState(() {
+        _sentChallenge = null;
+        _codeNotice = null;
+        _guest = false;
+        _shopError = null;
+        if (widget.compactHome) _connectRequested = true;
+      });
       unawaited(_run(_account.beginLogin));
-    } : null, icon: const Icon(Icons.pin_outlined), label: const Text('Войти по коду Pushok')),
+    } : null, icon: const Icon(Icons.pin_outlined), label: const Text('Войти в аккаунт Pushok')),
   ]);
+
+  Future<void> _changeLoginAccount() async {
+    if (!mounted || !_foreground || _busy) return;
+    _loginAccount.clear();
+    _loginCode.clear();
+    setState(() { _sentChallenge = null; _codeNotice = null; });
+    await _run(_account.beginLogin);
+  }
 
   Widget _loginForm(FlowAccountPending pending, bool enabled, bool canClear) {
     final sent = _sentChallenge == pending.userCode;
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      Text(sent ? 'Введите 8 цифр из уведомления бота Pushok. Код действует до 5 минут.'
-          : 'Укажите свой Telegram ID или @имя, чтобы получить код в уведомлении бота Pushok.',
+      Text(sent
+          ? 'Код действует до 5 минут. Проверьте уведомления Pushok и введите код здесь — Flow останется открыт.'
+          : 'Укажите Telegram ID или @имя. Код придёт уведомлением Pushok; вводить его нужно здесь, в Flow.',
         key: const Key('flow_account_waiting')),
       if (!sent) ...[
         TextField(key: const Key('flow_login_account'), controller: _loginAccount,
@@ -216,6 +227,9 @@ class PushokAccountCardState extends State<PushokAccountCard> with WidgetsBindin
           maxLength: 8, decoration: const InputDecoration(labelText: 'Код Pushok')),
         FilledButton(onPressed: enabled ? () => unawaited(_submitCode(false)) : null,
           child: const Text('Подтвердить вход')),
+        TextButton(key: const Key('change_flow_login_account'),
+          onPressed: enabled ? () => unawaited(_changeLoginAccount()) : null,
+          child: const Text('Не пришёл код? Указать другой аккаунт')),
       ],
       if (_codeNotice != null) Text(_codeNotice!),
       TextButton(key: Key(widget.compactHome ? 'home_cancel_login' : 'cancel_flow_login'),
@@ -695,7 +709,7 @@ class PushokAccountCardState extends State<PushokAccountCard> with WidgetsBindin
       title: const Text('Восстановить вход?'),
       content: const SingleChildScrollView(child: Text(
         'Flow удалит сохранённый вход в аккаунт на этом устройстве. '
-        'После восстановления нужно будет снова войти в кабинет MTProxy.\n\n'
+        'После восстановления можно будет снова войти по коду прямо в Flow.\n\n'
         'Аккаунт и баланс в кабинете MTProxy, добавленные серверы и подписки сохранятся.'
       )),
       actions: [
@@ -781,8 +795,10 @@ class PushokAccountCardState extends State<PushokAccountCard> with WidgetsBindin
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       // The power button starts login and provisioning. No separate large
       // authorization panel or second required "Get config" tap.
-      if (!connected && pending == null && _connectRequested && !_guest && status != null && !status.recoveryAvailable)
-        _loginOptions(enabled),
+      if (!connected && pending == null && status != null && !status.recoveryAvailable &&
+          ((_connectRequested && !_guest) ||
+              (_guest && (_shopSyncState == 'active' || _shopError != null))))
+        _loginOptions(enabled && !_shopBusy),
       if (!connected && pending == null && (!_connectRequested || _allowGuest) && status != null && !status.recoveryAvailable &&
           !(_guest && _shopSyncState == 'active'))
         TextButton.icon(
@@ -793,7 +809,7 @@ class PushokAccountCardState extends State<PushokAccountCard> with WidgetsBindin
             unawaited(_syncShop());
           } : null,
           icon: const Icon(Icons.hourglass_bottom, size: 16),
-          label: const Text('Без входа · 7 дней'),
+          label: const Text('Продолжить без аккаунта · 7 дней'),
         ),
       if (pending != null && !_guest) PushokPanel(child: _loginForm(pending, enabled, _foreground)),
       if (_busy || _shopBusy) ...[
@@ -963,10 +979,10 @@ class PushokAccountCardState extends State<PushokAccountCard> with WidgetsBindin
           child: const Text('Повторить')),
       ],
       const SizedBox(height: 12),
-      OutlinedButton.icon(key: const Key('open_pushok_account'),
-        onPressed: _foreground ? widget.onOpenCabinet : null,
+      if (connected) OutlinedButton.icon(key: const Key('open_pushok_account'),
+        onPressed: connected && _foreground ? widget.onOpenCabinet : null,
         icon: const Icon(Icons.open_in_new), label: const Text('Открыть кабинет MTProxy')),
-      TextButton.icon(key: const Key('open_pushok_hub'),
+      if (connected) TextButton.icon(key: const Key('open_pushok_hub'),
         onPressed: _foreground ? widget.onOpenHub : null,
         icon: const Icon(Icons.hub_outlined),
         label: const Text('Pushok · ${FlowSubscriptions.hubUsername}')),

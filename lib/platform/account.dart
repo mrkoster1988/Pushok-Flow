@@ -190,20 +190,20 @@ String flowAccountErrorMessage(Object error) {
   final code = error is PlatformException ? error.code : error is String ? error : null;
   return switch (code) {
     'FLOW_SERVICE_UNAVAILABLE' || 'FLOW_ACCOUNT_SERVICE_UNAVAILABLE' || 'FLOW_PROTOCOL_UNSUPPORTED' =>
-      'Вход из Flow ещё недоступен на сервере. Можно открыть существующий кабинет MTProxy.',
+      'Сервис входа Pushok временно недоступен. Повторите попытку позже.',
     'FLOW_INVALID_CODE' => 'Код не подошёл. Проверьте цифры из уведомления Pushok.',
     'FLOW_INVALID_INPUT' => 'Проверьте введённое значение.',
     'FLOW_LOGIN_EXPIRED' || 'FLOW_DEVICE_EXPIRED' =>
       'Время подтверждения истекло. Начните вход заново.',
-    'FLOW_LOGIN_DENIED' || 'FLOW_DEVICE_DENIED' => 'Подключение аккаунта отклонено в кабинете.',
+    'FLOW_LOGIN_DENIED' || 'FLOW_DEVICE_DENIED' => 'Запрос входа отклонён. Начните вход заново в Flow.',
     'FLOW_LOGIN_SLOW_DOWN' || 'FLOW_RATE_LIMITED' => 'Слишком частые запросы. Повторим проверку чуть позже.',
     'FLOW_SESSION_EXPIRED' || 'FLOW_UNAUTHORIZED' || 'FLOW_ACCOUNT_UNAUTHORIZED' =>
       'Сессия аккаунта завершена. Войдите снова по коду Pushok.',
-    'FLOW_ACCOUNT_BLOCKED' => 'Доступ к аккаунту ограничен. Откройте кабинет MTProxy.',
+    'FLOW_ACCOUNT_BLOCKED' => 'Доступ к аккаунту ограничен. Вход в Flow не выполнен.',
     'FLOW_NETWORK_ERROR' || 'FLOW_ACCOUNT_NETWORK_ERROR' || 'FLOW_TIMEOUT' =>
       'Не удалось связаться с кабинетом. Сохранённые данные остаются доступны.',
     'FLOW_OPEN_FAILED' || 'FLOW_LOGIN_OPEN_FAILED' =>
-      'Не удалось открыть Telegram или браузер. Повторите открытие подтверждения.',
+      'Не удалось продолжить вход. Повторите попытку в Flow.',
     'FLOW_LOGOUT_REMOTE_FAILED' =>
       'На этом устройстве вход завершён. Сервер не подтвердил отзыв сессии; она истечёт автоматически.',
     'FLOW_STORE_UNAVAILABLE' =>

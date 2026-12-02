@@ -72,6 +72,11 @@ class FlowConnectionVitals extends StatelessWidget {
     // Revocation is different from expiry: do not report a revoked lease
     // as though its purchased term merely elapsed.
     if (access == SubscriptionAccessState.revoked) return 'Отозвана';
+    // Shop uses the final representable timestamp as its no-expiry sentinel.
+    // Displaying it as a date produces a misleading 2.9-million-day lease.
+    if (expiry.year >= 9999 && access == SubscriptionAccessState.active) {
+      return 'Без срока';
+    }
     if (remaining <= 0 || access == SubscriptionAccessState.expired) {
       return 'Истёк ' + formatted;
     }
