@@ -6,44 +6,53 @@ import '../design/pushok_theme.dart';
 class FlowSettingsMenu extends StatelessWidget {
   const FlowSettingsMenu({super.key, required this.onSelect});
 
-  /// 1 Routes, 2 Servers, 3 Pushok ИИ, 4 Account, 5 Help.
   final ValueChanged<int> onSelect;
 
-  Widget _entry(String keyName, String title, String caption,
-      IconData icon, int section) => PushokPanel(
-    child: ListTile(
-      key: ValueKey(keyName),
-      contentPadding: const EdgeInsets.symmetric(horizontal: 2, vertical: 2),
-      leading: Icon(icon, color: PushokPalette.glowCyan, size: 26),
-      title: Text(title, style: const TextStyle(fontSize: 16,
-        fontWeight: FontWeight.w700)),
-      trailing: const Icon(Icons.chevron_right, color: PushokPalette.muted),
-      onTap: () => onSelect(section),
-    ),
+  Widget _entry(String keyName, String title, String caption, IconData icon,
+      int section) => ListTile(
+    key: ValueKey(keyName),
+    contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 3),
+    leading: Icon(icon, color: PushokPalette.glowCyan),
+    title: Text(title, style: const TextStyle(fontWeight: FontWeight.w700)),
+    subtitle: Text(caption, style: const TextStyle(color: PushokPalette.muted)),
+    trailing: const Icon(Icons.chevron_right, color: PushokPalette.muted),
+    onTap: () => onSelect(section),
+  );
+
+  Widget _group(String title, List<Widget> entries) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      Padding(
+        padding: const EdgeInsets.fromLTRB(5, 16, 5, 6),
+        child: Semantics(header: true, child: Text(title,
+          style: const TextStyle(color: PushokPalette.teal, fontWeight: FontWeight.w700))),
+      ),
+      PushokPanel(padding: EdgeInsets.zero, child: Column(children: [
+        for (var i = 0; i < entries.length; i++) ...[
+          if (i > 0) const Divider(height: 1, indent: 54, endIndent: 14),
+          entries[i],
+        ],
+      ])),
+    ],
   );
 
   @override
   Widget build(BuildContext context) => ListView(
     key: const Key('flow_settings_menu'),
     children: [
-      _entry('settings_help','Справка',
-        'Как начать, управление доступом и диагностика', Icons.help_outline,5),
-      const SizedBox(height: 9),
-      _entry('settings_routes','Маршруты',
-        'Прямой трафик приложений и исключения',Icons.alt_route_outlined,1),
-      const SizedBox(height: 9),
-      _entry('settings_sites','Сайты напрямую','Маршруты сайтов в браузере',Icons.language,8),
-      const SizedBox(height: 9),
-      _entry('settings_servers','Серверы и подписки',
-        'Профили, QR, импорт и выбор сервера',Icons.dns_outlined,2),
-      const SizedBox(height: 9),
-      _entry('settings_traffic','IP и трафик',
-        'IP-адреса телефона и расход приложений',Icons.bar_chart,7),
-      const SizedBox(height: 9),
-      _entry('settings_profile','Аккаунт и обновления',
-        'MTProxy, баланс и новая версия Flow',Icons.person_outline,4),
-      const SizedBox(height: 9),
-      _entry('settings_assistant','Pushok ИИ','Поддержка и предложения',Icons.auto_awesome_outlined,3),
+      PushokPanel(padding: EdgeInsets.zero, child:
+        _entry('settings_help', 'Справка', 'Первое подключение и диагностика',
+          Icons.help_outline, 5)),
+      _group('Подключение', [
+        _entry('settings_servers', 'Серверы и подписки', 'Выбор сервера, импорт ссылки или QR-кода', Icons.dns_outlined, 2),
+        _entry('settings_routes', 'Маршруты', 'Приложения с прямым доступом', Icons.alt_route_outlined, 1),
+        _entry('settings_sites', 'Сайты напрямую', 'Исключения для браузера', Icons.language, 8),
+        _entry('settings_traffic', 'IP и трафик', 'Адреса телефона и расход трафика', Icons.bar_chart, 7),
+      ]),
+      _group('Личное', [
+        _entry('settings_profile', 'Аккаунт и обновления', 'Профиль, баланс и версия Flow', Icons.person_outline, 4),
+        _entry('settings_assistant', 'Pushok ИИ', 'Задать вопрос или предложить идею', Icons.auto_awesome_outlined, 3),
+      ]),
     ],
   );
 }

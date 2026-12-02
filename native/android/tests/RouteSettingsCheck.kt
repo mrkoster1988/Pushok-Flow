@@ -49,14 +49,14 @@ private fun reject(code: String, action: () -> Any?) {
 fun main() {
     // The bundled defaults are offline and only installed recommendations can
     // be selected; all other apps and absent packages are left untouched.
-    check(RouteInitialRecommendations.packages.size == 16)
+    check(RouteInitialRecommendations.packages.size == 17)
     check(RouteInitialRecommendations.installedOnly(listOf(
         "ru.dublgis.dgismobile", "ru.gazprombank.android.mobilebank.app", "com.example.other",
     )) == setOf("ru.dublgis.dgismobile", "ru.gazprombank.android.mobilebank.app"))
     check(RouteInitialRecommendations.installedOnly(listOf(
-        "com.vkontakte.android", "ru.sberbankmobile", "com.example.other",
+        "ru.mail.mailapp", "com.vkontakte.android", "ru.sberbankmobile", "com.example.other",
         "ru.sberbankmobile", "com.example.missing",
-    )) == setOf("com.vkontakte.android", "ru.sberbankmobile"))
+    )) == setOf("ru.mail.mailapp", "com.vkontakte.android", "ru.sberbankmobile"))
     check(RouteInitialRecommendations.installedOnly(emptyList()).isEmpty())
     check(RouteInitialRecommendations.installedOnly(listOf("com.example.other")).isEmpty())
     val storage = FakeRoutes()

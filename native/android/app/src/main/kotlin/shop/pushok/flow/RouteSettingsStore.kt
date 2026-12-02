@@ -122,6 +122,7 @@ object RouteInitialRecommendations {
         "ru.alfabank.mobile.android",
         "ru.dublgis.dgismobile",
         "ru.gazprombank.android.mobilebank.app",
+        "ru.mail.mailapp",
         "ru.oneme.app",
         "ru.ozon.app.android",
         "ru.rostel",
