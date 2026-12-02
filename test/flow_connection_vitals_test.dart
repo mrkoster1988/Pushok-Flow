@@ -148,6 +148,13 @@ void main() {
     expect(find.text('Отозвана'), findsNothing);
   });
 
+  testWidgets('The no-expiry sentinel is shown as a perpetual subscription', (tester) async {
+    await tester.pumpWidget(_screen(_lease('active', 253402300799000)));
+    await tester.pump();
+    expect(find.text('Без срока'), findsOneWidget);
+    expect(find.textContaining('2912107'), findsNothing);
+  });
+
   testWidgets('A fresh zero handshake reports waiting without inventing server failure', (tester) async {
     await tester.pumpWidget(_screen(_lease('active', 4102444800000),
       diagnostics: const TunnelDiagnostics(

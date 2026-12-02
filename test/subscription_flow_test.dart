@@ -1321,24 +1321,18 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('Profile opens the existing MTProxy account and Pushok hub as distinct destinations', (tester) async {
+  testWidgets('Unauthenticated profile keeps the login flow inside Flow', (tester) async {
     final bridge = _Bridge()..pending = null;
     await _pump(tester, bridge);
     await flowNavigate(tester, 'Профиль');
     await tester.pumpAndSettle();
-    expect(find.textContaining('@pushok_app'), findsOneWidget);
-    expect(find.text('Открыть кабинет MTProxy'), findsOneWidget);
+    expect(find.text('Войти в аккаунт Pushok'), findsOneWidget);
+    expect(find.byKey(const Key('flow_login_link')), findsNothing);
+    expect(find.byKey(const Key('open_pushok_account')), findsNothing);
+    expect(find.byKey(const Key('open_pushok_hub')), findsNothing);
     expect(find.textContaining('Регистрация, оплата и подписки'), findsNothing);
-    await tester.ensureVisible(find.byKey(const Key('open_pushok_account')));
-    await tester.tap(find.byKey(const Key('open_pushok_account')));
-    await tester.pumpAndSettle();
-    expect(bridge.calls.where((call) => call == 'openPushokAccount').length, 1);
+    expect(bridge.calls, isNot(contains('openPushokAccount')));
     expect(bridge.calls, isNot(contains('openPushokHub')));
-    await tester.ensureVisible(find.byKey(const Key('open_pushok_hub')));
-    await tester.tap(find.byKey(const Key('open_pushok_hub')));
-    await tester.pumpAndSettle();
-    expect(bridge.calls.where((call) => call == 'openPushokHub').length, 1);
-    expect(bridge.calls.where((call) => call == 'openPushokAccount').length, 1);
     expect(bridge.calls, isNot(contains('importSubscription')));
     await tester.pumpWidget(const SizedBox.shrink());
   });

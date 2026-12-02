@@ -1904,7 +1904,6 @@ class _FlowHomeState extends State<FlowHome> with WidgetsBindingObserver {
         key: _homeAccountKey,
         isAndroid: _isAndroid,
         compactHome: true,
-        onImportSubscription: () => _addSubscription(fromHome: true),
         onAccountChanged: (value) {
           if (mounted && _homeAccountAuthorized != value) {
             setState(() => _homeAccountAuthorized = value);
@@ -2078,7 +2077,6 @@ class _FlowHomeState extends State<FlowHome> with WidgetsBindingObserver {
   ]);
   Widget profile() => ListView(children: [
     PushokAccountCard(isAndroid: _isAndroid,
-      onImportSubscription: () => _addSubscription(),
       onShopSynced: () {
         unawaited(_readSubscriptions());
         unawaited(_refreshProfileStatus());

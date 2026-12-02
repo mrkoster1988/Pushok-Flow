@@ -153,6 +153,13 @@ void main() {
     final accountCalls = <String>[];
     messenger.setMockMethodCallHandler(_accountChannel, (call) async {
       accountCalls.add(call.method);
+      if (call.method == 'beginLogin') {
+        final now = DateTime.now().millisecondsSinceEpoch;
+        return {'state':'pending','busy':false,'errorCode':null,
+          'pending':{'userCode':'2345ABCDEFGH','expiresAt':now+300000,'nextPollAt':now+60000},
+          'recoveryAvailable':false,'stale':false,'sessionExpiresAt':null,
+          'refreshedAt':null,'profile':null};
+      }
       return {'state':'signed_out','busy':false,'errorCode':null,'pending':null,
         'recoveryAvailable':false,'stale':false,'sessionExpiresAt':null,'refreshedAt':null,'profile':null};
     });
@@ -175,6 +182,14 @@ void main() {
     for (var i=0;i<4;i++) await tester.pump();
     expect(ready,1);
     expect(accountCalls, isNot(contains('beginLogin')));
+    expect(find.byKey(const Key('begin_flow_login')), findsOneWidget,
+      reason: 'A guest session must still offer the in-app account login.');
+    await tester.tap(find.byKey(const Key('begin_flow_login')));
+    await pumpReplies(tester);
+    expect(accountCalls, contains('beginLogin'));
+    expect(find.byKey(const Key('flow_login_account')), findsOneWidget);
+    expect(find.byKey(const Key('open_pushok_account')), findsNothing);
+    expect(find.byKey(const Key('open_pushok_hub')), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
@@ -208,7 +223,7 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('Power offers local QR or code and continues after code verification',
+  testWidgets('Power offers inline account login and continues after code verification',
       (tester) async {
     final key = GlobalKey<PushokAccountCardState>();
     var phase = 'signed_out';
@@ -254,7 +269,7 @@ void main() {
     });
     await tester.pumpWidget(MaterialApp(home: Scaffold(
       body: PushokAccountCard(key: key, isAndroid: true, compactHome: true,
-        onImportSubscription: () {}, onReadyToConnect: () => ready++),
+        onReadyToConnect: () => ready++),
     )));
     for (var i = 0; i < 5; i++) await tester.pump();
     expect(begins, 0);
@@ -262,7 +277,8 @@ void main() {
     key.currentState!.requestConnection();
     for (var i = 0; i < 4; i++) await tester.pump();
     expect(begins, 0);
-    expect(find.byKey(const Key('flow_login_link')), findsOneWidget);
+    expect(find.byKey(const Key('flow_login_link')), findsNothing);
+    expect(find.byKey(const Key('open_pushok_account')), findsNothing);
     await tester.tap(find.byKey(const Key('begin_flow_login')));
     await pumpReplies(tester);
     expect(begins, 1);
