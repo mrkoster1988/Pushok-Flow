@@ -36,6 +36,36 @@ void main() {
     expect(tester.binding.transientCallbackCount, 0);
   });
 
+  testWidgets('Home fits the connection button between its anchored sections', (tester) async {
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    double? previousDiameter;
+    for (final height in [780.0, 420.0]) {
+      await tester.binding.setSurfaceSize(Size(360, height));
+      await tester.pumpWidget(const PushokFlowApp(animationsEnabled: false));
+      await tester.pumpAndSettle();
+      final home = tester.getRect(find.byKey(const Key('flow_home_screen')));
+      final mascot = tester.getRect(find.byKey(const Key('pushok_mascot')));
+      final button = tester.getRect(find.byKey(const Key('pushok_connect_button')));
+      final footer = tester.getRect(find.byKey(const Key('home_status_panel')));
+      expect(mascot.top, closeTo(home.top, 1));
+      expect(footer.bottom, closeTo(home.bottom, 1));
+      expect(button.top, greaterThanOrEqualTo(mascot.bottom));
+      expect(button.bottom, lessThanOrEqualTo(footer.top));
+      expect(button.width, closeTo(button.height, 1));
+      if (previousDiameter != null) expect(button.height, lessThan(previousDiameter));
+      previousDiameter = button.height;
+      expect(tester.takeException(), isNull);
+    }
+    await tester.tap(find.byKey(const Key('flow_settings_button')));
+    await tester.pumpAndSettle();
+    expect(find.text('IP и трафик'), findsNothing);
+    expect(find.text('Pushok ИИ'), findsNothing);
+    final help = find.byKey(const Key('settings_help'));
+    await tester.scrollUntilVisible(help, 120, scrollable: find.byType(Scrollable).first);
+    expect(tester.getTopLeft(help).dy, greaterThan(
+        tester.getTopLeft(find.byKey(const Key('settings_profile'))).dy));
+  });
+
   for (final size in [const Size(360, 640), const Size(390, 844)]) {
     testWidgets('All navigation screens render at $size', (tester) async {
       await tester.binding.setSurfaceSize(size);
@@ -50,7 +80,6 @@ void main() {
       const screens = {
         'Маршруты': 'Приложения без туннеля',
         'Серверы': 'Профили подключения',
-        'Pushok ИИ': 'Локальная память результатов',
         'Профиль': 'Аккаунт Pushok',
         'Главная': 'Подключить',
       };
