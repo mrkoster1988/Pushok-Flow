@@ -2,6 +2,8 @@ package shop.pushok.flow
 
 import android.app.Activity
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import io.flutter.plugin.common.BinaryMessenger
@@ -139,7 +141,7 @@ internal class FlowShopSessionLease(
 }
 
 /** The channel exposes only validated metadata and fixed public-code handoffs. */
-class FlowAccount(activity: Activity) {
+class FlowAccount(private val activity: Activity) {
     private val coordinator = FlowAccountCoordinator.get(activity.applicationContext)
     private val disposed = AtomicBoolean(false)
     private val results = mutableSetOf<MethodChannel.Result>()
@@ -152,7 +154,7 @@ class FlowAccount(activity: Activity) {
         channel = MethodChannel(messenger, "shop.pushok.flow/account").also { value ->
             value.setMethodCallHandler { call, result ->
                 val input = try {
-                    if (call.method == "cancelLogin") {
+                    if (call.method in setOf("cancelLogin", "openConfirmation")) {
                         val arguments = call.arguments as? Map<*, *> ?: throw FlowAccountFailure("FLOW_PROTOCOL_UNSUPPORTED")
                         if (arguments.keys != setOf("userCode")) throw FlowAccountFailure("FLOW_PROTOCOL_UNSUPPORTED")
                         FlowAccountPolicy.requireUserCode(arguments["userCode"] as? String
@@ -171,6 +173,14 @@ class FlowAccount(activity: Activity) {
                     return@setMethodCallHandler
                 }
                 when (call.method) {
+                    "openConfirmation" -> {
+                        try {
+                            openConfirmation(input ?: throw FlowAccountFailure("FLOW_PROTOCOL_UNSUPPORTED"))
+                            result.success(null)
+                        } catch (_: Exception) {
+                            result.error("FLOW_OPEN_FAILED", "Не удалось открыть Telegram или кабинет", null)
+                        }
+                    }
                     "status" -> request(result) { done -> coordinator.status(done) }
                     "beginLogin", "sendLoginCode", "confirmLoginCode", "pollLogin", "cancelLogin", "refresh", "logout", "recoverLocalAccount" -> {
                         request(result) { done ->
@@ -182,6 +192,18 @@ class FlowAccount(activity: Activity) {
             }
         }
     }
+    private fun openConfirmation(userCode: String) {
+        val telegram = Intent(Intent.ACTION_VIEW, Uri.parse(FlowAccountPolicy.telegram(userCode)))
+        try {
+            activity.startActivity(telegram)
+            return
+        } catch (_: Exception) {
+            // Telegram may be missing or reject the deep link. Use only the fixed
+            // first-party cabinet URL with this validated, non-secret public code.
+        }
+        activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(FlowAccountPolicy.browser(userCode))))
+    }
+
     fun setForeground(value: Boolean) {
         val active = value && !disposed.get()
         coordinator.setForeground(this, active)

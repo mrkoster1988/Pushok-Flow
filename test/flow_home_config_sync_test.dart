@@ -219,7 +219,8 @@ void main() {
     final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(_accountChannel, (call) async {
       requests++;
-      if (call.method == 'openLogin') {
+      if (call.method == 'openConfirmation') {
+        expect(call.arguments, {'userCode': '2345ABCDEFGH'});
         opened++;
         return null;
       }
@@ -266,8 +267,10 @@ void main() {
     await tester.tap(find.byKey(const Key('begin_flow_login')));
     await pumpReplies(tester);
     expect(begins, 1);
-    expect(opened, 0);
+    expect(opened, 1);
     expect(syncCalls, 0);
+    await tester.tap(find.byKey(const Key('manual_flow_login')));
+    await pumpReplies(tester);
     await tester.enterText(find.byKey(const Key('flow_login_account')), '@fixture');
     await tester.tap(find.text('Получить код'));
     await pumpReplies(tester);
@@ -275,7 +278,7 @@ void main() {
     await tester.tap(find.text('Подтвердить вход'));
     await pumpReplies(tester);
     expect(requests, greaterThan(0));
-    expect(opened, 0);
+    expect(opened, 1);
     expect(syncCalls, 1, reason: 'Approved identity automatically fetches Shop feed.');
     expect(ready, 1, reason: 'The large power button may connect only after a verified feed.');
     await tester.pumpWidget(const SizedBox.shrink());
