@@ -105,7 +105,8 @@ private class Fixture(count: Int = 2, var gateCode: String? = null, managed: Boo
     }
 
     private fun connection(target: URL): HttpsURLConnection {
-        val number = target.host.removePrefix("provider").substringBefore('.').toInt()
+        val number = if (target.host == "shop.pushok.shop") 1
+            else target.host.removePrefix("provider").substringBefore('.').toInt()
         opened.add(number)
         val spec = responses.getValue(number)
         return object : HttpsURLConnection(target) {
@@ -569,6 +570,31 @@ private fun cabinetHandoffOpensOneDraftAndPreservesSavedSubscriptions() {
     }
 }
 
+private fun miniAppTicketIdentifiesOnlyTheImportedSubscription() {
+    Fixture(managed = true).use { f ->
+        val url = "https://shop.pushok.shop/flow/wireguard/" + "f".repeat(43)
+        val link = "https://pushok.shop/flow/connect#ticket=pv1."
+        val original = FlowShopBridgeClient.response
+        try {
+            FlowShopBridgeClient.response = FlowShopBridgePolicy.Reply("active", url)
+            f.bridge.acceptLink(link + "a".repeat(43))
+            val handoff = f.invoke("takePendingLink").status()
+            val id = f.store.subscriptionRecords().single { it.url == url }.id
+            check(handoff == mapOf("source" to "shopTicket", "subscriptionId" to id))
+            check(f.invoke("takePendingLink").value == null)
+            val writes = f.store.writes
+            f.gateCode = "VPN_ACTIVE"
+            f.bridge.acceptLink(link + "b".repeat(43))
+            check(f.invoke("takePendingLink").status() == handoff)
+            check(f.store.writes == writes && f.opened.size == 1)
+            FlowShopBridgeClient.response = FlowShopBridgePolicy.Reply("active", "https://example.net/sub/invalid")
+            f.bridge.acceptLink(link + "c".repeat(43))
+            check(f.invoke("takePendingLink").code == "SHOP_IMPORT_UNAVAILABLE")
+            check(f.store.writes == writes)
+        } finally { FlowShopBridgeClient.response = original }
+    }
+}
+
 private fun authenticatedCachedFeedMigratesAndKeepsAccountOwnership() {
     Fixture(managed = true).use { f ->
         val account = FlowAccountCoordinator.fixture
@@ -668,6 +694,7 @@ fun main() {
         connectPreflightUpdatesOrUsesOnlyAnUnexpiredNetworkCache()
         shopRequiresAnAccountAndCannotLeakOrDuplicateExistingSubscriptions()
         cabinetHandoffOpensOneDraftAndPreservesSavedSubscriptions()
+        miniAppTicketIdentifiesOnlyTheImportedSubscription()
         authenticatedCachedFeedMigratesAndKeepsAccountOwnership()
         partialRefreshContinues()
         providerFailuresAreBoundedAndPreserveProfiles()

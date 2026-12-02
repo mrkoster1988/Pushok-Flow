@@ -223,6 +223,10 @@ class ProfileSubscriptions(
             value
         }
         if (ticket == null) { result.success(takePendingLink()); return }
+        if (FlowShopBridgePolicy.isMiniAppTicket(ticket)) {
+            deliverMiniAppTicket(ticket, result)
+            return
+        }
         pendingResults.add(result)
         network.execute {
             var draft: SubscriptionLinks.Draft? = null
@@ -254,6 +258,66 @@ class ProfileSubscriptions(
                         failure(result, "SHOP_ALREADY_IMPORTED")
                     } else if (current && draft == null) failure(result, "SHOP_IMPORT_UNAVAILABLE")
                     else result.success(if (current) takePendingLink() else null)
+                }
+                if (!current && foreground.get() && !disposed.get() && hasPendingLink())
+                    channel?.invokeMethod("pendingLinkAvailable", null)
+            }
+        }
+    }
+
+    /** Only the Shop exchange authorizes one-tap connection. Ordinary deep links stay drafts. */
+    private fun deliverMiniAppTicket(ticket: String, result: MethodChannel.Result) {
+        val operation = epoch.get()
+        fun requireCurrent() {
+            ensureActive(operation, automaticOverride = false)
+            synchronized(ProfileSubscriptions::class.java) {
+                if (pendingTicket != ticket) throw SubscriptionFailure("SUBSCRIPTION_INTERRUPTED")
+            }
+        }
+        pendingResults.add(result)
+        network.execute {
+            var id: String? = null
+            var error = "SHOP_IMPORT_UNAVAILABLE"
+            try {
+                val url = shopBridge.redeemMiniApp(ticket, ::requireCurrent)
+                requireCurrent()
+                // Pre-migration records can contain the exact same feed under the legacy host.
+                val legacyUrl = "https://pushok.shop/shop/" + url.removePrefix("https://shop.pushok.shop/")
+                val existing = store.subscriptionRecords().firstOrNull { it.url == url || it.url == legacyUrl }
+                if (existing != null && existing.state == "active" &&
+                    (existing.expiresAt == null || existing.expiresAt > System.currentTimeMillis())) {
+                    // This path also runs when the requested tunnel is already connected.
+                    id = existing.id
+                } else {
+                    val response = downloader.fetch(url, ::requireCurrent)
+                    val feed = try {
+                        SubscriptionFeed.parse(response.body, response.userInfo, response.title, response.endpointReceipt)
+                    } finally { response.body.fill(0) }
+                    guardedWrite(operation) {
+                        synchronized(ProfileSubscriptions::class.java) {
+                            requireCurrent()
+                            val now = System.currentTimeMillis()
+                            id = if (existing == null) {
+                                store.importSubscription("Моя подписка Pushok", url, feed, now)
+                            } else {
+                                store.refreshSubscription(existing.id, existing.url, feed, now)
+                                existing.id
+                            }
+                        }
+                    }
+                }
+            } catch (problem: Exception) {
+                if (problem is SubscriptionFailure || problem is ProfileCatalogFailure) error = safeError(problem)
+            }
+            main.post {
+                val current = synchronized(ProfileSubscriptions::class.java) {
+                    if (resolvingTicket == ticket) resolvingTicket = null
+                    (pendingTicket == ticket).also { if (it) pendingTicket = null }
+                }
+                if (pendingResults.remove(result)) {
+                    if (!current || operation != epoch.get() || !foreground.get() || disposed.get()) result.success(null)
+                    else if (id == null) failure(result, error)
+                    else result.success(mapOf("source" to "shopTicket", "subscriptionId" to id))
                 }
                 if (!current && foreground.get() && !disposed.get() && hasPendingLink())
                     channel?.invokeMethod("pendingLinkAvailable", null)
