@@ -1,0 +1,30 @@
+{
+  "expectedTag": "v2.0.21",
+  "attempts": [
+    {
+      "attempt": 1,
+      "release": {
+        "requestUrl": "https://api.github.com/repos/mrkoster1988/Pushok-Flow/releases/latest",
+        "requestedAt": "2026-12-02T00:54:01.185236+00:00",
+        "httpStatus": 200,
+        "sizeBytes": 7722,
+        "sha256": "e0cf7b667f20397b2b0082d3b2f3ee04d32676e8f1cf74b2da59b7615c797754",
+        "age": "",
+        "observedTag": "v2.0.21"
+      },
+      "manifest": {
+        "requestUrl": "https://github.com/mrkoster1988/Pushok-Flow/releases/download/v2.0.21/update.json",
+        "requestedAt": "2026-12-02T00:54:05.861634+00:00",
+        "httpStatus": 200,
+        "finalUrl": "https://release-assets.githubusercontent.com/github-production-release-asset/1465732364/2169606c-2ab4-470e-a69c-4f0a3c888df0",
+        "sizeBytes": 431,
+        "sha256": "d7d1267037691498c05b9b1c16c877388362b51858012b55c289a18a99687a28",
+        "cacheControl": "",
+        "age": "0",
+        "observedVersion": "2.0.21",
+        "observedBuild": 86
+      },
+      "matches": true
+    }
+  ]
+}
