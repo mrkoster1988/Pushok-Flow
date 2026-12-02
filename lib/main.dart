@@ -861,7 +861,7 @@ class _FlowHomeState extends State<FlowHome> with WidgetsBindingObserver {
         }
         try {
           addedSubscription = await _saveSubscriptionDraft(
-            draft.url, draft.name ?? 'Моя подписка');
+            draft.url, draft.name);
           saved = addedSubscription != null;
         } catch (error) {
           if (mounted && _foreground) _showNotice(_connectionMessage(error));
