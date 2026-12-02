@@ -184,8 +184,35 @@ class SubscriptionStatus {
   }
 }
 
+/// Only native ticket redemption may produce a verified Shop handoff.
+sealed class PendingSubscriptionLink {
+  const PendingSubscriptionLink();
+
+  static PendingSubscriptionLink? decode(Object? raw) {
+    if (raw is Map && raw['source'] == 'shopTicket') {
+      return VerifiedShopConnection.fromPlatform(raw);
+    }
+    return SubscriptionDraft.fromPlatform(raw);
+  }
+}
+
+/// Identifies a feed resolved by the native Shop ticket exchange.
+final class VerifiedShopConnection extends PendingSubscriptionLink {
+  const VerifiedShopConnection._(this.subscriptionId);
+  final String subscriptionId;
+
+  factory VerifiedShopConnection.fromPlatform(Map<dynamic, dynamic> raw) {
+    final id = raw['subscriptionId'];
+    if (raw.length != 2 || raw['source'] != 'shopTicket' ||
+        id is! String || !SubscriptionStatus._id.hasMatch(id)) {
+      throw const FormatException('Invalid Shop handoff');
+    }
+    return VerifiedShopConnection._(id);
+  }
+}
+
 /// Only a protected confirmation form may display or edit this transient draft.
-class SubscriptionDraft {
+class SubscriptionDraft extends PendingSubscriptionLink {
   const SubscriptionDraft({required this.url, this.name = 'Моя подписка'});
   final String url;
   final String name;
@@ -299,9 +326,9 @@ class FlowSubscriptions {
       _status('deleteSubscription', {'id': id});
   Future<SubscriptionStatus> setAutomaticUpdates(bool enabled) =>
       _status('setAutomaticUpdates', {'enabled': enabled});
-  Future<SubscriptionDraft?> takePendingLink() async {
+  Future<PendingSubscriptionLink?> takePendingLink() async {
     if (!isAndroid) return null;
-    return SubscriptionDraft.fromPlatform(
+    return PendingSubscriptionLink.decode(
       await _channel.invokeMethod<Object?>('takePendingLink'));
   }
   Future<void> openPushokAccount() async {
