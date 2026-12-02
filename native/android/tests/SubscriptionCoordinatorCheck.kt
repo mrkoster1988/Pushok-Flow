@@ -571,8 +571,8 @@ private fun cabinetHandoffOpensOneDraftAndPreservesSavedSubscriptions() {
 }
 
 private fun miniAppTicketIdentifiesOnlyTheImportedSubscription() {
-    Fixture().use { f ->
-        val url = "https://shop.pushok.shop/sub/" + "f".repeat(43)
+    Fixture(managed = true).use { f ->
+        val url = "https://shop.pushok.shop/flow/wireguard/" + "f".repeat(43)
         val link = "https://pushok.shop/flow/connect#ticket=pv1."
         val original = FlowShopBridgeClient.response
         try {

@@ -813,12 +813,14 @@ class _FlowHomeState extends State<FlowHome> with WidgetsBindingObserver {
         });
         unawaited(_readSubscriptions());
         _showNotice('Эта подписка уже добавлена в Flow.');
-      } else if (current() && error.code == 'SHOP_IMPORT_UNAVAILABLE') {
+      } else if (current()) {
         setState(() {
           _pendingSubscriptionLinkSequence = request;
           _pendingSubscriptionLink = null;
         });
-        _showNotice('Ссылка больше недоступна. В карточке подписки снова нажмите «Открыть в Pushok Flow».');
+        _showNotice(error.code == 'SHOP_IMPORT_UNAVAILABLE'
+            ? 'Не удалось получить подписку. Откройте Mini App и снова нажмите «Подключить».'
+            : subscriptionErrorMessage(error));
       }
     } catch (_) {
       // Ignore malformed external inputs without displaying credentials.

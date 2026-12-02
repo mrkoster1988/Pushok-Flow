@@ -8,7 +8,7 @@ internal object FlowShopBridgePolicy {
     const val EXCHANGE_URL = "https://pushok.shop/shop/api/flow/bridge/exchange"
     const val MINIAPP_EXCHANGE_URL = "https://shop.pushok.shop/api/flow/miniapp/redeem"
     private val miniAppTicket = Regex("pv1[.][A-Za-z0-9_-]{43}")
-    private val miniAppFeed = Regex("https://shop[.]pushok[.]shop/(?:sub|flow/wireguard)/[A-Za-z0-9_-]{43}")
+    private val miniAppFeed = Regex("https://shop[.]pushok[.]shop/flow/wireguard/[A-Za-z0-9_-]{43}")
     fun isMiniAppTicket(value: String) = miniAppTicket.matches(value)
 
     fun miniAppFeedUrl(reply: Map<String, Any?>): String {

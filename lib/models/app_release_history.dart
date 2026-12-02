@@ -65,6 +65,10 @@ bool _isPlainReleaseText(String text) {
 /// aligned; do not turn test results or publication plans into claims.
 const bundledAppReleaseHistory = <AppReleaseNotes>[
   AppReleaseNotes(versionName: appVersionName, versionCode: appVersionCode, changes: [
+    'Кнопка «Подключить» в VPN Mini App открывает Flow, выбирает профиль вашей подписки и запускает VPN.',
+    'Если Android впервые запрашивает разрешение на VPN, подтвердите его в системном окне.',
+  ]),
+  AppReleaseNotes(versionName: '2.0.22', versionCode: 87, changes: [
     'Кнопка подключения подстраивается под высоту экрана. Состояние VPN и подписки закреплено внизу.',
     'В настройках справка находится в конце списка.',
   ]),
