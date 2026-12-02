@@ -5,7 +5,7 @@ import java.net.URI
 import java.util.Locale
 
 /** Public error codes only: URLs and downloaded credentials must never enter an exception. */
-class SubscriptionFailure(code: String) : Exception() {
+class SubscriptionFailure(code: String, val httpStatus: Int? = null) : Exception() {
     val code = code.takeIf { it in CODES } ?: "SUBSCRIPTION_INVALID"
     override fun toString() = "SubscriptionFailure($code)"
 

@@ -7,11 +7,20 @@ internal object FlowShopBridgePolicy {
     const val TICKET_URL = "https://pushok.shop/api/v1/flow/shop-ticket"
     const val EXCHANGE_URL = "https://pushok.shop/shop/api/flow/bridge/exchange"
     private val ticket = Regex("psb1\\.[A-Za-z0-9_-]{20,720}\\.[a-f0-9]{64}")
+    fun personalFeed(url: String) = Regex(
+        "https://(?:pushok[.]shop/shop|shop[.]pushok[.]shop)/flow/wireguard/[A-Za-z0-9_-]{43}"
+    ).matches(url)
     private val states = setOf("active", "pending", "expired", "revoked", "disabled",
         "unavailable", "link_disabled")
 
     class Reply(val state: String, val url: String?) {
         override fun toString() = "FlowShopBridgePolicy.Reply($state, redacted)"
+    }
+
+    fun cabinetTicket(link: String?): String? {
+        val prefix = "https://pushok.shop/flow/connect#ticket="
+        if (link == null || link.length > 1024 || !link.startsWith(prefix)) return null
+        return link.substring(prefix.length).takeIf(ticket::matches)
     }
 
     fun requireTicket(value: Map<String, Any?>): String {

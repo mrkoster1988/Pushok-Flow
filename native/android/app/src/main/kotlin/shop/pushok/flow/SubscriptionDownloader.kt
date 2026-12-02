@@ -155,7 +155,7 @@ class SubscriptionDownloader internal constructor(
                 }
                 // A removed bearer link must not authorize Connect from a still-dated cache.
                 if (status == 401 || status == 403 || status == 410) throw SubscriptionFailure("SUBSCRIPTION_AUTH_REQUIRED")
-                if (status != 200) throw SubscriptionFailure("SUBSCRIPTION_NETWORK_ERROR")
+                if (status != 200) throw SubscriptionFailure("SUBSCRIPTION_NETWORK_ERROR", status)
                 if (current.contentLengthLong > SubscriptionPolicy.MAX_BYTES) {
                     throw SubscriptionFailure("SUBSCRIPTION_TOO_LARGE")
                 }

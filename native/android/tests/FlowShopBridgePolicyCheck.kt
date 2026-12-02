@@ -2,6 +2,13 @@ package shop.pushok.flow
 
 fun main() {
     val validTicket = "psb1." + "a".repeat(150) + "." + "f".repeat(64)
+    val handoff = "https://pushok.shop/flow/connect#ticket=" + validTicket
+    check(FlowShopBridgePolicy.cabinetTicket(handoff) == validTicket)
+    for (bad in listOf(handoff.replace("pushok.shop", "pushok.shop.example"), handoff.replace("#", "?"),
+        handoff + "&extra=1")) check(FlowShopBridgePolicy.cabinetTicket(bad) == null)
+    val feed = "https://shop.pushok.shop/flow/wireguard/" + "a".repeat(43)
+    check(FlowShopBridgePolicy.personalFeed(feed))
+    check(!FlowShopBridgePolicy.personalFeed(feed + "?other=1"))
     check(FlowShopBridgePolicy.requireTicket(mapOf("ticket" to validTicket,
         "expires_in" to 60)) == validTicket)
     for (data in listOf<Map<String, Any?>>(

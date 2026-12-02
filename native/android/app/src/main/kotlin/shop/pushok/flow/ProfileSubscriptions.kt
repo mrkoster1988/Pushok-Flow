@@ -57,6 +57,8 @@ class ProfileSubscriptions(
         private val statusReadPending = AtomicBoolean(false)
         private val busy = AtomicBoolean(false)
         private var pendingDraft: SubscriptionLinks.Draft? = null
+        private var pendingTicket: String? = null
+        private var resolvingTicket: String? = null
         private var pendingAt = 0L
         private const val PENDING_LINK_TTL_MS = 10 * 60_000L
         private val PROVIDER_ERRORS = setOf("SUBSCRIPTION_URL_INVALID", "SUBSCRIPTION_INVALID",
@@ -102,7 +104,7 @@ class ProfileSubscriptions(
                             failure(result, "SUBSCRIPTION_INVALID")
                         } else setShopAutoSync(enabled, result)
                     }
-                    "takePendingLink" -> result.success(takePendingLink())
+                    "takePendingLink" -> deliverPendingLink(result)
                     "openPushokAccount" -> openPushokLink(PushokExternalLinks.Destination.ACCOUNT, result)
                     "openPushokHub" -> openPushokLink(PushokExternalLinks.Destination.HUB, result)
                     "openSupport" -> openPushokLink(PushokExternalLinks.Destination.SUPPORT, result)
@@ -151,7 +153,16 @@ class ProfileSubscriptions(
                         if (id == null || !ProfileCatalogStore.validId(id)) failure(result, "SUBSCRIPTION_NOT_FOUND")
                         else request(result) { operationEpoch ->
                             guardedWrite(operationEpoch) {
-                                store.deleteSubscription(id)
+                                val binding = shopBinding.binding()
+                                val linked = binding != null && store.subscriptionRecords().any {
+                                    it.id == id && FlowShopBindingStore.fingerprint(it.url) == binding.urlHash
+                                }
+                                if (linked) {
+                                    if (!settings.edit().putBoolean("shop_auto_sync", false).commit())
+                                        throw SubscriptionFailure("SUBSCRIPTION_STORE_FAILED")
+                                    shopBinding.unlink(store)
+                                    shopSyncState = "idle"
+                                } else store.deleteSubscription(id)
                                 refreshErrors.remove(id)
                             }
                             settings.edit().remove("attempt_$id").apply()
@@ -187,8 +198,10 @@ class ProfileSubscriptions(
     }
 
     fun acceptLink(raw: String?) {
-        val parsed = SubscriptionLinks.parse(raw) ?: return
+        val ticket = FlowShopBridgePolicy.cabinetTicket(raw)
+        val parsed = if (ticket == null) SubscriptionLinks.parse(raw) ?: return else null
         synchronized(ProfileSubscriptions::class.java) {
+            pendingTicket = ticket
             pendingDraft = parsed
             pendingAt = SystemClock.elapsedRealtime()
         }
@@ -198,7 +211,54 @@ class ProfileSubscriptions(
     private fun hasPendingLink(): Boolean = synchronized(ProfileSubscriptions::class.java) {
         val elapsed = SystemClock.elapsedRealtime() - pendingAt
         if (elapsed < 0 || elapsed > PENDING_LINK_TTL_MS) pendingDraft = null
-        pendingDraft != null
+        pendingDraft != null || pendingTicket != null
+    }
+
+    private fun deliverPendingLink(result: MethodChannel.Result) {
+        if (!foreground.get() || disposed.get()) { result.success(null); return }
+        val ticket = synchronized(ProfileSubscriptions::class.java) {
+            val value = pendingTicket
+            if (value != null && resolvingTicket == value) { result.success(null); return }
+            if (value != null) resolvingTicket = value
+            value
+        }
+        if (ticket == null) { result.success(takePendingLink()); return }
+        pendingResults.add(result)
+        network.execute {
+            var draft: SubscriptionLinks.Draft? = null
+            var alreadyAdded = false
+            try {
+                val reply = shopBridge.redeem(ticket) {
+                    if (synchronized(ProfileSubscriptions::class.java) { pendingTicket != ticket })
+                        throw FlowShopFailure("SHOP_ACCOUNT_CHANGED")
+                }
+                val url = reply.url
+                if (reply.state == "active" && url != null && FlowShopBridgePolicy.personalFeed(url)) {
+                    alreadyAdded = store.subscriptionRecords().any { prior ->
+                        prior.state == "active" && FlowShopBridgePolicy.personalFeed(prior.url) &&
+                            prior.url.substringAfterLast('/') == url.substringAfterLast('/')
+                    }
+                    draft = SubscriptionLinks.Draft(url, "Моя подписка Pushok")
+                }
+            } catch (_: Exception) { /* Report only the handoff failure, never its credentials. */ }
+            main.post {
+                val current = synchronized(ProfileSubscriptions::class.java) {
+                    if (resolvingTicket == ticket) resolvingTicket = null
+                    (pendingTicket == ticket).also { matched ->
+                        if (matched) { pendingTicket = null; pendingDraft = draft; pendingAt = SystemClock.elapsedRealtime() }
+                    }
+                }
+                if (pendingResults.remove(result)) {
+                    if (current && alreadyAdded && foreground.get()) {
+                        takePendingLink()
+                        failure(result, "SHOP_ALREADY_IMPORTED")
+                    } else if (current && draft == null) failure(result, "SHOP_IMPORT_UNAVAILABLE")
+                    else result.success(if (current) takePendingLink() else null)
+                }
+                if (!current && foreground.get() && !disposed.get() && hasPendingLink())
+                    channel?.invokeMethod("pendingLinkAvailable", null)
+            }
+        }
     }
 
     private fun takePendingLink(): Map<String, Any?>? {
@@ -273,6 +333,21 @@ class ProfileSubscriptions(
         ensureActive(operationEpoch)
         val coordinator = FlowAccountCoordinator.get(context)
         val lease = coordinator.shopLease() ?: throw FlowShopFailure("SHOP_LOGIN_REQUIRED")
+        // Old releases could delete the encrypted subscription while retaining its owner marker.
+        // Clear only an orphan or a revoked local record under the tunnel-down write gate.
+        val existing = shopBinding.binding()
+        if (existing != null && store.subscriptionRecords().none {
+            FlowShopBindingStore.fingerprint(it.url) == existing.urlHash && it.state != "revoked"
+        }) guardedWrite(operationEpoch) {
+            coordinator.requireShopLease(lease)
+            val bound = shopBinding.binding()
+            if (bound != null && store.subscriptionRecords().none {
+                FlowShopBindingStore.fingerprint(it.url) == bound.urlHash && it.state != "revoked"
+            }) {
+                shopBinding.unlink(store)
+                shopSyncState = "idle"
+            }
+        }
         shopBinding.requireOwner(lease.accountId)
         // After signing out and back into the SAME account, first validate the
         // encrypted, previously issued personal feed. A fresh MTProxy ticket
@@ -284,23 +359,34 @@ class ProfileSubscriptions(
                 FlowShopBindingStore.fingerprint(it.url) == bound.urlHash
             }
             if (prior != null) {
-                val response = downloader.fetch(prior.url) {
-                    ensureActive(operationEpoch)
-                    coordinator.requireShopLease(lease)
+                val response = try {
+                    downloader.fetch(prior.url) {
+                        ensureActive(operationEpoch)
+                        coordinator.requireShopLease(lease)
+                    }
+                } catch (failure: SubscriptionFailure) {
+                    if (failure.code != "SUBSCRIPTION_AUTH_REQUIRED" && failure.httpStatus != 404) throw failure
+                    null
                 }
-                val feed = try {
-                    SubscriptionFeed.parse(response.body, response.userInfo, response.title, response.endpointReceipt)
-                } finally { response.body.fill(0) }
-                if (!SubscriptionFeed.isManaged(feed.format)) {
-                    throw FlowShopFailure("SHOP_PROTOCOL_INVALID")
+                if (response != null) {
+                    val feed = try {
+                        SubscriptionFeed.parse(response.body, response.userInfo, response.title, response.endpointReceipt)
+                    } finally { response.body.fill(0) }
+                    if (!SubscriptionFeed.isManaged(feed.format)) throw FlowShopFailure("SHOP_PROTOCOL_INVALID")
+                    guardedWrite(operationEpoch) {
+                        coordinator.requireShopLease(lease)
+                        shopBinding.requireOwner(lease.accountId)
+                        store.refreshSubscription(prior.id, prior.url, feed, System.currentTimeMillis())
+                        shopSyncState = feed.state
+                    }
+                    if (feed.state != "revoked") return
                 }
+                // The old feed cannot authorize its replacement. Resolve the current account at Shop.
                 guardedWrite(operationEpoch) {
                     coordinator.requireShopLease(lease)
                     shopBinding.requireOwner(lease.accountId)
-                    store.refreshSubscription(prior.id, prior.url, feed, System.currentTimeMillis())
-                    shopSyncState = feed.state
+                    shopBinding.unlink(store)
                 }
-                return
             }
         }
         val reply = shopBridge.exchange(lease.token) {
@@ -320,7 +406,7 @@ class ProfileSubscriptions(
             catch (_: SubscriptionFailure) { throw FlowShopFailure("SHOP_PROTOCOL_INVALID") }
         // Never import a subscription from a caller-controlled domain. Shop URLs are
         // returned only from the signed identity exchange and checked again here.
-        if (!url.startsWith("https://pushok.shop/shop/flow/wireguard/")) {
+        if (!FlowShopBridgePolicy.personalFeed(url)) {
             throw FlowShopFailure("SHOP_PROTOCOL_INVALID")
         }
         val response = downloader.fetch(url) {
@@ -346,7 +432,7 @@ class ProfileSubscriptions(
             } else {
                 store.refreshSubscription(linked.id, linked.url, feed, System.currentTimeMillis())
             }
-            shopSyncState = "active"
+            shopSyncState = feed.state
         }
     }
 

@@ -539,13 +539,33 @@ private fun shopRequiresAnAccountAndCannotLeakOrDuplicateExistingSubscriptions()
                 error("Other Shop account replaced the previous owner")
             } catch (failure: FlowShopFailure) { check(failure.code == "SHOP_ACCOUNT_CHANGED") }
             check(!binding.binding().toString().contains(address))
-            binding.unlink(f.store)
+            // Older versions could leave this marker after deleting the matching record.
+            check(f.invoke("syncShop").status()["shopSyncState"] == "disabled")
             check(binding.binding() == null)
         } finally {
             state.current = previous
             FlowShopBridgeClient.response = FlowShopBridgePolicy.Reply("disabled", null)
             FlowShopBridgeClient.requests = 0
         }
+    }
+}
+
+private fun cabinetHandoffOpensOneDraftAndPreservesSavedSubscriptions() {
+    Fixture().use { f ->
+        val url = "https://shop.pushok.shop/flow/wireguard/" + "a".repeat(43)
+        val link = "https://pushok.shop/flow/connect#ticket=psb1." + "a".repeat(150) + "." + "b".repeat(64)
+        val original = FlowShopBridgeClient.response
+        try {
+            FlowShopBridgeClient.response = FlowShopBridgePolicy.Reply("active", url)
+            f.bridge.acceptLink(link)
+            val draft = f.invoke("takePendingLink").status()
+            check(draft["url"] == url && draft["name"] == "Моя подписка Pushok")
+            check(f.invoke("takePendingLink").value == null)
+            check(f.store.subscriptionRecords().map { it.id } == f.ids)
+            FlowShopBridgeClient.response = FlowShopBridgePolicy.Reply("revoked", null)
+            f.bridge.acceptLink(link)
+            check(f.invoke("takePendingLink").code == "SHOP_IMPORT_UNAVAILABLE")
+        } finally { FlowShopBridgeClient.response = original }
     }
 }
 
@@ -577,7 +597,7 @@ private fun authenticatedCachedFeedMigratesAndKeepsAccountOwnership() {
             check(FlowShopBridgeClient.requests == 0 && f.store.subscriptionRecords().first().revision == 2L)
             account.current = FlowShopSessionLease("10000000-0000-4000-8000-000000000002", "pfa_" + "2".repeat(64))
             check(f.invoke("syncShop").code == "SHOP_ACCOUNT_CHANGED")
-            f.invoke("unlinkShop").status()
+            f.invoke("deleteSubscription", mapOf("id" to f.ids[0])).status()
             check(binding.binding() == null)
             check(f.store.subscriptionRecords().map { it.id } == listOf(f.ids[1]))
         } finally {
@@ -647,6 +667,7 @@ fun main() {
     try {
         connectPreflightUpdatesOrUsesOnlyAnUnexpiredNetworkCache()
         shopRequiresAnAccountAndCannotLeakOrDuplicateExistingSubscriptions()
+        cabinetHandoffOpensOneDraftAndPreservesSavedSubscriptions()
         authenticatedCachedFeedMigratesAndKeepsAccountOwnership()
         partialRefreshContinues()
         providerFailuresAreBoundedAndPreserveProfiles()
@@ -657,7 +678,7 @@ fun main() {
         mixedImportsAndRefreshesReportSkippedProfilesWithoutPartialFailures()
         statusReadsAreBoundedWithoutCancellingMutations()
         actualCoordinatorKeepsOneClockAcrossSleep()
-        println("Actual subscription coordinator checks passed: 12 regression groups")
+        println("Actual subscription coordinator checks passed: 13 regression groups")
     } finally {
         for (name in listOf("network", "reads")) {
             executor(name).shutdownNow()

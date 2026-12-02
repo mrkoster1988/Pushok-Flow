@@ -58,6 +58,14 @@ private class AccountBridgeFixture(initial: FlowAccountRecord = pending()) : Aut
                     FlowAccountResponse(201, mapOf("device_code" to fixtureDevice, "user_code" to NEW_CODE,
                         "expires_in" to 300, "interval" to 5))
                 }
+                "/device/code/send" -> {
+                    check(method == "POST" && bearer == null && body == mapOf("device_code" to fixtureDevice, "account" to "@fixture"))
+                    FlowAccountResponse(202, mapOf("status" to "pending"))
+                }
+                "/device/code/confirm" -> {
+                    check(method == "POST" && bearer == null && body == mapOf("device_code" to fixtureDevice, "code" to "01234567"))
+                    FlowAccountResponse(403)
+                }
                 "/logout" -> {
                     check(method == "POST" && bearer == fixtureToken && body == emptyMap<String, Any?>())
                     check(FlowAccountStore.value == FlowAccountRecord())
@@ -94,43 +102,17 @@ private class AccountBridgeFixture(initial: FlowAccountRecord = pending()) : Aut
 }
 
 fun main() {
-    // A valid reopen uses only the public comparison code, never either secret.
-    AccountBridgeFixture().use { test ->
-        val reply = test.invoke("openLogin")
+    AccountBridgeFixture(FlowAccountRecord()).use { test ->
+        val begin = test.invoke("beginLogin")
         test.idle(); test.reply()
-        check(reply.completions == 1 && reply.errorCode == null && reply.value == null)
-        check(test.activity.opened.single().uri.value == FlowAccountPolicy.telegram(OLD_CODE))
-        check(test.remoteCalls.isEmpty())
-    }
-
-    // Deterministic legal scheduling: old status has posted its main callback,
-    // then the serial thread pauses. Cancel wins before that callback is handled.
-    for (method in listOf("cancelLogin", "logout")) AccountBridgeFixture().use { test ->
-        val open = test.invoke("openLogin")
-        test.pauseSerial().use {
-            val clear = test.invoke(method, if (method == "cancelLogin") mapOf("userCode" to OLD_CODE) else null)
-            check(test.coordinator.metadata()["busy"] == true)
-            test.reply()
-            check(open.errorCode == "FLOW_INTERRUPTED" && test.activity.attempts.isEmpty())
-            check(clear.completions == 0)
-        }
+        check(begin.metadata()["state"] == "pending" && test.activity.attempts.isEmpty())
+        val send = test.invoke("sendLoginCode", mapOf("account" to "@fixture"))
         test.idle(); test.reply()
-        check(FlowAccountStore.value == FlowAccountRecord() && test.activity.attempts.isEmpty())
-    }
-
-    // Replacing the challenge invalidates a queued reopen. Only the new begin
-    // result may perform the automatic handoff, and it carries the new code.
-    AccountBridgeFixture().use { test ->
-        val oldOpen = test.invoke("openLogin")
-        val begin: BridgeReply
-        test.pauseSerial().use {
-            begin = test.invoke("beginLogin")
-            test.reply()
-            check(oldOpen.errorCode == "FLOW_INTERRUPTED" && test.activity.attempts.isEmpty())
-        }
+        check(send.metadata()["errorCode"] == null)
+        val confirm = test.invoke("confirmLoginCode", mapOf("code" to "01234567"))
         test.idle(); test.reply()
-        check(begin.metadata()["state"] == "pending")
-        check(test.activity.opened.single().uri.value == FlowAccountPolicy.telegram(NEW_CODE))
+        check(confirm.metadata()["errorCode"] == "FLOW_INVALID_CODE")
+        check(FlowAccountStore.value.pending != null && test.activity.attempts.isEmpty())
     }
 
     // The initial beginLogin automatic opening obeys the same cancellation epoch.
@@ -146,52 +128,12 @@ fun main() {
         check(FlowAccountStore.value == FlowAccountRecord())
     }
 
-    // A blocked/queued operation cannot silently turn reopen into an unleased
-    // status read. The shared open guard rejects busy metadata without an Intent.
     AccountBridgeFixture().use { test ->
-        test.pauseSerial().use {
-            test.invoke("pollLogin")
-            val open = test.invoke("openLogin")
-            test.reply()
-            check(open.errorCode == "FLOW_BUSY" && test.activity.attempts.isEmpty())
-        }
-        test.idle(); test.reply()
-    }
-
-    for (method in listOf("openLogin", "beginLogin")) AccountBridgeFixture(
-        if (method == "beginLogin") FlowAccountRecord() else pending()).use { test ->
-        val result = test.invoke(method)
-        test.idle()
-        test.bridge.setForeground(false)
-        test.bridge.setForeground(true)
-        test.reply()
-        check(test.activity.attempts.isEmpty() && result.completions == 1)
-        if (method == "openLogin") check(result.errorCode == "FLOW_INTERRUPTED")
-        check(FlowAccountStore.value.pending != null) // backgrounding does not discard the request
-    }
-
-    AccountBridgeFixture().use { test ->
-        val open = test.invoke("openLogin")
+        val read = test.invoke("status")
         test.idle(); test.bridge.dispose()
-        check(open.completions == 1 && open.metadata()["errorCode"] == "FLOW_INTERRUPTED")
+        check(read.completions == 1 && read.metadata()["errorCode"] == "FLOW_INTERRUPTED")
         test.reply()
-        check(open.completions == 1 && test.activity.attempts.isEmpty())
-    }
-
-    AccountBridgeFixture(pending(expires = System.currentTimeMillis() - 1L)).use { test ->
-        val open = test.invoke("openLogin")
-        test.idle(); test.reply()
-        check(open.errorCode == "FLOW_LOGIN_EXPIRED" && test.activity.attempts.isEmpty())
-        check(FlowAccountStore.value == FlowAccountRecord())
-    }
-
-    AccountBridgeFixture().use { test ->
-        test.activity.rejectTelegram = true
-        val open = test.invoke("openLogin")
-        test.idle(); test.reply()
-        check(open.errorCode == null && test.activity.attempts.size == 2)
-        check(test.activity.opened.single().uri.value == FlowAccountPolicy.browser(OLD_CODE))
-        check(test.activity.attempts.none { fixtureDevice in it.uri.value || fixtureToken in it.uri.value })
+        check(read.completions == 1 && test.activity.attempts.isEmpty())
     }
 
     // Exact input contract: only cancel accepts arguments, only a public code.
@@ -200,7 +142,7 @@ fun main() {
             mapOf("userCode" to OLD_CODE, "deviceCode" to fixtureDevice), mapOf("userCode" to 7))) {
             check(test.invoke("cancelLogin", arguments).errorCode == "FLOW_PROTOCOL_UNSUPPORTED")
         }
-        for (method in listOf("status", "beginLogin", "pollLogin", "refresh", "logout", "openLogin", "recoverLocalAccount")) {
+        for (method in listOf("status", "beginLogin", "pollLogin", "refresh", "logout", "sendLoginCode", "confirmLoginCode", "recoverLocalAccount")) {
             check(test.invoke(method, mapOf("userCode" to OLD_CODE)).errorCode == "FLOW_PROTOCOL_UNSUPPORTED")
         }
         check(Handler.pendingForTest() == 0 && test.remoteCalls.isEmpty())
@@ -275,7 +217,7 @@ fun main() {
         check(stale.metadata()["errorCode"] == "FLOW_RECOVERY_NOT_REQUIRED")
         check((stale.metadata()["pending"] as Map<*, *>)["userCode"] == NEW_CODE)
         check(FlowAccountStore.value.pending?.userCode == NEW_CODE && FlowAccountStore.recoveryCalls == 2)
-        check(test.remoteCalls == listOf("/capabilities", "/device") && test.activity.attempts.size == 1)
+        check(test.remoteCalls == listOf("/capabilities", "/device") && test.activity.attempts.isEmpty())
     }
 
     // A confirmed local reset survives pause/disposal, completes once, and never launches login.

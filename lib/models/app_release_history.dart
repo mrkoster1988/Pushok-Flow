@@ -65,6 +65,12 @@ bool _isPlainReleaseText(String text) {
 /// aligned; do not turn test results or publication plans into claims.
 const bundledAppReleaseHistory = <AppReleaseNotes>[
   AppReleaseNotes(versionName: appVersionName, versionCode: appVersionCode, changes: [
+    'Кнопка «Открыть в Pushok Flow» в кабинете передаёт подписку прямо в приложение.',
+    'Личную ссылку и QR-код можно добавить с главного экрана Flow.',
+    'Вход в аккаунт по коду Pushok проходит внутри Flow. Код приходит в уведомлении бота.',
+    'Удаление личного подключения очищает его старую привязку на телефоне.',
+  ]),
+  AppReleaseNotes(versionName: '2.0.18', versionCode: 83, changes: [
     'При сообщении о другом аккаунте или изменённой ссылке Shop на главной появляется кнопка безопасного восстановления подключения.',
     'Отвязка требует отдельного подтверждения и выключенного VPN. Она удаляет только местную привязку и не меняет оплаченные подписки или аккаунт.',
     'После успешной отвязки Flow один раз запрашивает личное подключение текущего аккаунта. Туннель самопроизвольно не включается.',

@@ -50,6 +50,8 @@ class _AccountBridge {
       expect((call.arguments as Map).keys, ['userCode']);
       expect((call.arguments as Map)['userCode'], matches(RegExp(r'^[A-HJ-NP-Z2-9]{12}$')),
         reason: 'Cancellation transports only the displayed public confirmation code.');
+    } else if (call.method == 'sendLoginCode' || call.method == 'confirmLoginCode') {
+      expect((call.arguments as Map).keys, [call.method == 'sendLoginCode' ? 'account' : 'code']);
     } else {
       expect(call.arguments, isNull, reason: 'Flutter must never transport credentials or destination URLs.');
     }
@@ -83,7 +85,8 @@ class _AccountBridge {
         }
         state = _state(error: recoveryError, recoveryAvailable: recoveryError != null);
         return state;
-      case 'openLogin': return true;
+      case 'sendLoginCode':
+      case 'confirmLoginCode': return Map<String, Object?>.from(state);
       default: throw MissingPluginException();
     }
   }
@@ -211,17 +214,18 @@ void main() {
     final account = FlowAccount(isAndroid: true);
     await account.status();
     await account.beginLogin();
-    await account.openLogin();
+    await account.sendLoginCode('@fixture');
+    await account.confirmLoginCode('01234567');
     await account.pollLogin();
     await account.cancelLogin(_code);
     await account.refresh();
     await account.logout();
     await account.recoverLocalAccount();
     expect(bridge.calls.map((call) => call.method),
-        ['status', 'beginLogin', 'openLogin', 'pollLogin', 'cancelLogin', 'refresh', 'logout',
+        ['status', 'beginLogin', 'sendLoginCode', 'confirmLoginCode', 'pollLogin', 'cancelLogin', 'refresh', 'logout',
           'recoverLocalAccount']);
     expect(bridge.calls.singleWhere((call) => call.method == 'cancelLogin').arguments, {'userCode': _code});
-    expect(bridge.calls.where((call) => call.method != 'cancelLogin')
+    expect(bridge.calls.where((call) => !{'cancelLogin','sendLoginCode','confirmLoginCode'}.contains(call.method))
       .every((call) => call.arguments == null), isTrue);
   });
 
@@ -237,7 +241,7 @@ void main() {
     expect(flowAccountErrorMessage('FLOW_SERVICE_UNAVAILABLE'), contains('существующий кабинет MTProxy'));
   });
 
-  testWidgets('Opening profile does not begin login; explicit login shows public confirmation code', (tester) async {
+  testWidgets('Opening profile does not begin login; explicit login requests a first-party code within Flow', (tester) async {
     await _withCard(tester, () async {
       expect(bridge.count('status'), 1);
       expect(bridge.count('beginLogin'), 0);
@@ -245,7 +249,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(bridge.count('beginLogin'), 1);
       expect(find.byKey(const Key('flow_account_waiting')), findsOneWidget);
-      expect(find.text('23AB · 45CD · 67EF'), findsOneWidget);
+      expect(find.text('23AB · 45CD · 67EF'), findsNothing);
+      expect(find.byKey(const Key('flow_login_account')), findsOneWidget);
       expect(bridge.count('pollLogin'), 0);
       await tester.tap(find.byKey(const Key('cancel_flow_login')));
       await tester.pumpAndSettle();
@@ -608,7 +613,9 @@ void main() {
         expect(find.byKey(const Key('flow_account_clearing')), findsNothing);
         expect(find.byKey(const Key('begin_flow_login')), findsNothing);
         expect(find.textContaining('Состояние входа изменилось'), findsOneWidget);
-        expect(find.text(newerState == 'pending' ? '89GH · 23JK · 45MN' : 'Другой аккаунт'), findsOneWidget);
+        expect(newerState == 'pending' ? find.byKey(const Key('flow_login_account'))
+            : find.text('Другой аккаунт'), findsOneWidget);
+        expect(find.text('89GH · 23JK · 45MN'), findsNothing);
         expect(bridge.count('logout'), 0);
       });
     });
@@ -730,7 +737,8 @@ void main() {
       await tester.tap(find.byKey(const Key('confirm_account_recovery')));
       await tester.pumpAndSettle();
       expect(bridge.count('recoverLocalAccount'), 1);
-      expect(find.text('89GH · 23JK · 45LM'), findsOneWidget);
+      expect(find.byKey(const Key('flow_login_account')), findsOneWidget);
+      expect(find.text('89GH · 23JK · 45LM'), findsNothing);
       expect(find.byKey(const Key('flow_account_clearing')), findsNothing);
       expect(find.textContaining('Восстановление больше не требуется'), findsOneWidget);
       expect(bridge.count('cancelLogin'), 0);

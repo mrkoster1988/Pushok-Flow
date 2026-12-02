@@ -179,10 +179,11 @@ class FlowAccount {
   Future<FlowAccountStatus> refresh() => _status('refresh');
   Future<FlowAccountStatus> logout() => _status('logout');
   Future<FlowAccountStatus> recoverLocalAccount() => _status('recoverLocalAccount');
-  Future<void> openLogin() async {
-    if (!isAndroid) throw MissingPluginException();
-    await _channel.invokeMethod<void>('openLogin');
-  }
+  Future<FlowAccountStatus> sendLoginCode(String account) =>
+      _status('sendLoginCode', arguments: {'account': account});
+  Future<FlowAccountStatus> confirmLoginCode(String code) =>
+      _status('confirmLoginCode', arguments: {'code': code});
+
 }
 
 String flowAccountErrorMessage(Object error) {
@@ -190,12 +191,14 @@ String flowAccountErrorMessage(Object error) {
   return switch (code) {
     'FLOW_SERVICE_UNAVAILABLE' || 'FLOW_ACCOUNT_SERVICE_UNAVAILABLE' || 'FLOW_PROTOCOL_UNSUPPORTED' =>
       'Вход из Flow ещё недоступен на сервере. Можно открыть существующий кабинет MTProxy.',
+    'FLOW_INVALID_CODE' => 'Код не подошёл. Проверьте цифры из уведомления Pushok.',
+    'FLOW_INVALID_INPUT' => 'Проверьте введённое значение.',
     'FLOW_LOGIN_EXPIRED' || 'FLOW_DEVICE_EXPIRED' =>
       'Время подтверждения истекло. Начните вход заново.',
     'FLOW_LOGIN_DENIED' || 'FLOW_DEVICE_DENIED' => 'Подключение аккаунта отклонено в кабинете.',
     'FLOW_LOGIN_SLOW_DOWN' || 'FLOW_RATE_LIMITED' => 'Слишком частые запросы. Повторим проверку чуть позже.',
     'FLOW_SESSION_EXPIRED' || 'FLOW_UNAUTHORIZED' || 'FLOW_ACCOUNT_UNAUTHORIZED' =>
-      'Сессия аккаунта завершена. Войдите через Telegram снова.',
+      'Сессия аккаунта завершена. Войдите снова по коду Pushok.',
     'FLOW_ACCOUNT_BLOCKED' => 'Доступ к аккаунту ограничен. Откройте кабинет MTProxy.',
     'FLOW_NETWORK_ERROR' || 'FLOW_ACCOUNT_NETWORK_ERROR' || 'FLOW_TIMEOUT' =>
       'Не удалось связаться с кабинетом. Сохранённые данные остаются доступны.',
@@ -204,7 +207,7 @@ String flowAccountErrorMessage(Object error) {
     'FLOW_LOGOUT_REMOTE_FAILED' =>
       'На этом устройстве вход завершён. Сервер не подтвердил отзыв сессии; она истечёт автоматически.',
     'FLOW_STORE_UNAVAILABLE' =>
-      'Локальное хранилище аккаунта недоступно. Восстановите вход и затем войдите через Telegram снова.',
+      'Локальное хранилище аккаунта недоступно. Восстановите вход и затем войдите снова по коду Pushok.',
     'FLOW_RECOVERY_NOT_REQUIRED' =>
       'Состояние аккаунта изменилось. Восстановление больше не требуется.',
     'FLOW_INTERRUPTED' =>

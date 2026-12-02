@@ -68,7 +68,7 @@ internal class FlowAccountSessionManager(private val store: FlowAccountPersisten
             return
         }
         load(commit)
-        if (command !in setOf("logout", "cancelLogin", "beginLogin")) expire(commit)
+        if (command !in setOf("logout", "cancelLogin", "beginLogin", "sendLoginCode")) expire(commit)
         when (command) {
             "status" -> Unit
             "beginLogin" -> {
@@ -80,6 +80,26 @@ internal class FlowAccountSessionManager(private val store: FlowAccountPersisten
                 val response = remote.request("POST", "/device", null, emptyMap())
                 requireSuccess(response, 201)
                 save(FlowAccountRecord(pending = FlowAccountPolicy.device(response.json, now())), commit)
+            }
+            "sendLoginCode", "confirmLoginCode" -> {
+                val sending = command == "sendLoginCode"
+                val input = cancelUserCode.orEmpty()
+                val pattern = if (sending) Regex("@[A-Za-z][A-Za-z0-9_]{3,31}|[1-9][0-9]{0,15}") else Regex("[0-9]{8}")
+                if (!pattern.matches(input)) throw FlowAccountFailure("FLOW_INVALID_INPUT")
+                if (sending && (record.pending?.expiresAt ?: 0L) <= now()) execute("beginLogin", remote, commit)
+                val pending = record.pending ?: throw FlowAccountFailure("FLOW_LOGIN_EXPIRED")
+                val path = if (sending) "/device/code/send" else "/device/code/confirm"
+                val field = if (sending) "account" else "code"
+                val response = remote.request("POST", path, null, mapOf("device_code" to pending.deviceCode, field to input))
+                if (response.status == 410) {
+                    save(FlowAccountRecord(), commit)
+                    throw FlowAccountFailure("FLOW_LOGIN_EXPIRED")
+                }
+                if (!sending && response.status == 403) throw FlowAccountFailure("FLOW_INVALID_CODE")
+                requireSuccess(response, if (sending) 202 else 200)
+                if (response.json != mapOf("status" to if (sending) "pending" else "approved"))
+                    throw FlowAccountFailure("FLOW_PROTOCOL_UNSUPPORTED")
+                if (!sending) poll(remote, commit)
             }
             "pollLogin" -> poll(remote, commit)
             "cancelLogin" -> {
