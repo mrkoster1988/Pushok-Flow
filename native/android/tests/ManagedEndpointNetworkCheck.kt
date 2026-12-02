@@ -47,33 +47,46 @@ private class NativeFixture {
         network.bind = { (it as NativeRouteSocket).bound = true }
     }
     fun prepare(fresh: () -> Boolean = { true }) =
-        ManagedEndpointNetwork.prepare(context, config, listOf(nativeV6, nativeV4), {}, selector, fresh)
+        ManagedEndpointNetwork.configForActivation(context, config, listOf(nativeV6, nativeV4), {}, selector, fresh)
 }
 
 private fun defaultNetworkAndGenerationFences() {
-    for (change in listOf("network", "link", "vpn", "capability")) {
+    val stable = NativeFixture()
+    check(stable.prepare().peers.single().endpoint.get().host == nativeV4.address)
+    check(stable.sockets.size == 1 && stable.sockets.single().wasClosed)
+    check(stable.sockets.single().destination!!.address.address.size == 4)
+
+    for (change in listOf("network", "missing-properties", "vpn", "capability")) {
         val fixture = NativeFixture()
-        val prepared = fixture.prepare()
-        check(prepared.config.peers.single().endpoint.get().host == nativeV4.address)
-        check(fixture.sockets.size == 1 && fixture.sockets.single().wasClosed)
-        check(fixture.sockets.single().destination!!.address.address.size == 4)
-        prepared.requireCurrent()
-        when (change) {
-            "network" -> fixture.manager.activeNetwork = Network()
-            "link" -> fixture.manager.properties[fixture.network] = LinkProperties(2)
-            "vpn" -> fixture.manager.capabilities[fixture.network] = NetworkCapabilities(vpn = true)
-            else -> fixture.manager.capabilities[fixture.network] = NetworkCapabilities(notVpn = false)
+        fixture.network.bind = {
+            (it as NativeRouteSocket).bound = true
+            when (change) {
+                "network" -> fixture.manager.activeNetwork = Network()
+                "missing-properties" -> fixture.manager.properties.clear()
+                "vpn" -> fixture.manager.capabilities[fixture.network] = NetworkCapabilities(vpn = true)
+                else -> fixture.manager.capabilities[fixture.network] = NetworkCapabilities(notVpn = false)
+            }
         }
-        val error = runCatching { prepared.requireCurrent() }.exceptionOrNull()
+        val error = runCatching { fixture.prepare() }.exceptionOrNull()
         check(error is TunnelConnectionFailure && error.code == "WG_CONNECT_FAILED")
+        check(fixture.sockets.size == 1 && fixture.sockets.single().wasClosed)
     }
-    val fixture = NativeFixture()
-    fixture.network.bind = {
-        (it as NativeRouteSocket).bound = true
-        fixture.manager.activeNetwork = Network()
+}
+
+private fun sameNetworkRouteChangesDuringColdStart() {
+    for (settles in listOf(true, false)) {
+        val fixture = NativeFixture()
+        var bindings = 0
+        fixture.network.bind = {
+            (it as NativeRouteSocket).bound = true
+            bindings++
+            if (bindings == 1 || !settles) fixture.manager.properties[fixture.network] = LinkProperties(bindings + 1)
+        }
+        val result = runCatching { fixture.prepare() }
+        if (settles) check(result.getOrThrow().peers.single().endpoint.get().host == nativeV4.address)
+        else check((result.exceptionOrNull() as? TunnelConnectionFailure)?.code == "WG_CONNECT_FAILED")
+        check(bindings == 2 && fixture.sockets.all { it.wasClosed })
     }
-    check(runCatching { fixture.prepare() }.exceptionOrNull() is TunnelConnectionFailure)
-    check(fixture.sockets.size == 1 && fixture.sockets.single().wasClosed)
 }
 
 private fun unknownNetworkPreservesOriginalConfig() {
@@ -86,12 +99,12 @@ private fun unknownNetworkPreservesOriginalConfig() {
             "no-internet" -> fixture.manager.capabilities[fixture.network] = NetworkCapabilities(internet = false)
             else -> fixture.manager.capabilities.clear()
         }
-        check(fixture.prepare().config === fixture.config)
+        check(fixture.prepare() === fixture.config)
         check(fixture.sockets.isEmpty())
     }
     val fixture = NativeFixture()
-    check(ManagedEndpointNetwork.prepare(Context(null), fixture.config, listOf(nativeV4), {}, fixture.selector).config === fixture.config)
-    check(ManagedEndpointNetwork.prepare(fixture.context, fixture.config, emptyList(), {}, fixture.selector).config === fixture.config)
+    check(ManagedEndpointNetwork.configForActivation(Context(null), fixture.config, listOf(nativeV4), {}, fixture.selector) === fixture.config)
+    check(ManagedEndpointNetwork.configForActivation(fixture.context, fixture.config, emptyList(), {}, fixture.selector) === fixture.config)
     check(fixture.sockets.isEmpty())
 }
 
@@ -99,13 +112,11 @@ fun main() {
     defaultNetworkAndGenerationFences()
     unknownNetworkPreservesOriginalConfig()
     val expired = NativeFixture()
-    check(expired.prepare { false }.config === expired.config && expired.sockets.isEmpty())
+    check(expired.prepare { false } === expired.config && expired.sockets.isEmpty())
     val race = NativeFixture()
     var fresh = true
-    val prepared = race.prepare { fresh }
-    check(prepared.config.peers.single().endpoint.get().host == nativeV4.address)
-    fresh = false
-    prepared.requireCurrent()
-    check(prepared.config === race.config) // expires during preparation: original Endpoint at first UP
-    println("Android endpoint wrapper: physical default binding, CLAT-compatible route selection, network/link fences and original-config fallback passed")
+    race.network.bind = { (it as NativeRouteSocket).bound = true; fresh = false }
+    check(race.prepare { fresh } === race.config)
+    sameNetworkRouteChangesDuringColdStart()
+    println("Android endpoint selection: stable network, bounded cold-start retry, cancellation on lost network and freshness passed")
 }
