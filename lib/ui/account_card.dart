@@ -54,6 +54,7 @@ class PushokAccountCardState extends State<PushokAccountCard> with WidgetsBindin
   final _loginCode = TextEditingController();
   String? _sentChallenge;
   String? _codeNotice;
+  bool _manualLogin = false;
   FlowAccountStatus? _status;
   String? _error;
   bool _busy = false;
@@ -156,6 +157,31 @@ class PushokAccountCardState extends State<PushokAccountCard> with WidgetsBindin
     });
   }
 
+  Future<void> _beginLogin() async {
+    _loginAccount.clear();
+    _loginCode.clear();
+    setState(() { _sentChallenge = null; _codeNotice = null; _manualLogin = false; });
+    if (!await _run(_account.beginLogin) || !mounted) return;
+    final userCode = _status?.pending?.userCode;
+    if (userCode != null) await _openConfirmation(userCode);
+  }
+
+  Future<void> _openConfirmation(String userCode) async {
+    if (!widget.isAndroid || !_foreground) return;
+    try {
+      await _account.openConfirmation(userCode);
+      if (mounted && _foreground) setState(() => _codeNotice = null);
+    } on PlatformException catch (error) {
+      if (mounted && _foreground) {
+        setState(() => _codeNotice = flowAccountErrorMessage(error));
+      }
+    } on MissingPluginException {
+      if (mounted && _foreground) {
+        setState(() => _codeNotice = 'Обновите Flow, чтобы открыть подтверждение в Telegram.');
+      }
+    }
+  }
+
   Future<void> _submitCode(bool sending) async {
     final challenge = _status?.pending?.userCode;
     if (challenge == null || _busy) return;
@@ -189,33 +215,48 @@ class PushokAccountCardState extends State<PushokAccountCard> with WidgetsBindin
       key: const Key('flow_login_link'), onPressed: enabled ? widget.onImportSubscription : null,
       icon: const Icon(Icons.qr_code), label: const Text('Личная ссылка или QR-код')),
     FilledButton.icon(key: const Key('begin_flow_login'), onPressed: enabled ? () {
-      _loginAccount.clear();
-      _loginCode.clear();
-      setState(() { _sentChallenge = null; _codeNotice = null; });
-      unawaited(_run(_account.beginLogin));
+      unawaited(_beginLogin());
     } : null, icon: const Icon(Icons.pin_outlined), label: const Text('Войти по коду Pushok')),
   ]);
 
   Widget _loginForm(FlowAccountPending pending, bool enabled, bool canClear) {
     final sent = _sentChallenge == pending.userCode;
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      Text(sent ? 'Введите 8 цифр из уведомления бота Pushok. Код действует до 5 минут.'
-          : 'Укажите свой Telegram ID или @имя, чтобы получить код в уведомлении бота Pushok.',
-        key: const Key('flow_account_waiting')),
-      if (!sent) ...[
-        TextField(key: const Key('flow_login_account'), controller: _loginAccount,
-          enabled: enabled, autocorrect: false, enableSuggestions: false,
-          decoration: const InputDecoration(labelText: 'Telegram ID или @имя')),
-        FilledButton(onPressed: enabled ? () => unawaited(_submitCode(true)) : null,
-          child: const Text('Получить код')),
-        TextButton(onPressed: enabled ? () => setState(() { _sentChallenge = pending.userCode; _codeNotice = null; }) : null,
-          child: const Text('Уже есть код для этого запроса')),
-      ] else ...[
-        TextField(key: const Key('flow_login_otp'), controller: _loginCode, enabled: enabled,
-          keyboardType: TextInputType.number, obscureText: true, autocorrect: false, enableSuggestions: false,
-          maxLength: 8, decoration: const InputDecoration(labelText: 'Код Pushok')),
-        FilledButton(onPressed: enabled ? () => unawaited(_submitCode(false)) : null,
-          child: const Text('Подтвердить вход')),
+      const Text('Откроется Telegram или кабинет MTProxy. Проверьте аккаунт и подтвердите вход там.',
+        key: Key('flow_account_waiting')),
+      FilledButton.icon(
+        key: const Key('open_flow_confirmation'),
+        onPressed: enabled ? () => unawaited(_openConfirmation(pending.userCode)) : null,
+        icon: const Icon(Icons.open_in_new),
+        label: const Text('Открыть подтверждение'),
+      ),
+      TextButton(
+        key: const Key('manual_flow_login'),
+        onPressed: enabled ? () => setState(() {
+          _manualLogin = !_manualLogin;
+          _codeNotice = null;
+        }) : null,
+        child: Text(_manualLogin ? 'Вернуться к подтверждению в Telegram' : 'Ввести код вручную'),
+      ),
+      if (_manualLogin) ...[
+        Text(sent ? 'Введите 8 цифр из уведомления бота Pushok. Код действует до 5 минут.'
+            : 'Укажите Telegram ID или @имя, чтобы получить код в уведомлении Pushok.'),
+        if (!sent) ...[
+          TextField(key: const Key('flow_login_account'), controller: _loginAccount,
+            enabled: enabled, autocorrect: false, enableSuggestions: false,
+            decoration: const InputDecoration(labelText: 'Telegram ID или @имя')),
+          FilledButton(onPressed: enabled ? () => unawaited(_submitCode(true)) : null,
+            child: const Text('Получить код')),
+          TextButton(onPressed: enabled ? () => setState(() {
+            _sentChallenge = pending.userCode; _codeNotice = null;
+          }) : null, child: const Text('Уже есть код для этого запроса')),
+        ] else ...[
+          TextField(key: const Key('flow_login_otp'), controller: _loginCode, enabled: enabled,
+            keyboardType: TextInputType.number, obscureText: true, autocorrect: false, enableSuggestions: false,
+            maxLength: 8, decoration: const InputDecoration(labelText: 'Код Pushok')),
+          FilledButton(onPressed: enabled ? () => unawaited(_submitCode(false)) : null,
+            child: const Text('Подтвердить вход')),
+        ],
       ],
       if (_codeNotice != null) Text(_codeNotice!),
       TextButton(key: Key(widget.compactHome ? 'home_cancel_login' : 'cancel_flow_login'),
@@ -290,7 +331,7 @@ class PushokAccountCardState extends State<PushokAccountCard> with WidgetsBindin
     if (!mounted || !_foreground || _busy || _clearingAccount != null ||
         _expired || status?.state != FlowAccountState.connected) return;
     final age = _nowMs - (status!.refreshedAt ?? 0);
-    if (status.stale || age > 60000) await _run(_account.refresh);
+    if (status.stale || age > 5 * 60000) await _run(_account.refresh);
   }
 
   Future<bool> _run(Future<FlowAccountStatus> Function() action,
@@ -678,6 +719,7 @@ class PushokAccountCardState extends State<PushokAccountCard> with WidgetsBindin
     _loginAccount.clear();
     _loginCode.clear();
     _codeNotice = null;
+    _manualLogin = false;
     await _run(switch (clearing) {
       _LocalAccountClear.logout => _account.logout,
       _LocalAccountClear.recoverAccount => _account.recoverLocalAccount,
@@ -718,7 +760,7 @@ class PushokAccountCardState extends State<PushokAccountCard> with WidgetsBindin
     showDialog<void>(context: context, builder: (context) => AlertDialog(
       title: const Text('Аккаунт Pushok'),
       content: const SingleChildScrollView(child: Text(
-        'Вход использует существующий аккаунт MTProxy. Введите код из уведомления Pushok прямо в Flow.\n\n'
+        'Вход использует существующий аккаунт MTProxy. Flow откроет Telegram или кабинет для явного подтверждения. Код можно ввести вручную, если переход недоступен.\n\n'
         'Flow получает имя, роль, признак подтверждения телефона и баланс '
         'кабинета MTProxy. Списание денег и управление рекламой отсюда недоступны. '
         'Сессия действует 12 часов.\n\n'

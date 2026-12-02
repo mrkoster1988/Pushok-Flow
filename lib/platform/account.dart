@@ -173,6 +173,10 @@ class FlowAccount {
 
   Future<FlowAccountStatus> status() => _status('status');
   Future<FlowAccountStatus> beginLogin() => _status('beginLogin');
+  Future<void> openConfirmation(String userCode) async {
+    if (!isAndroid) throw MissingPluginException();
+    await _channel.invokeMethod<void>('openConfirmation', {'userCode': userCode});
+  }
   Future<FlowAccountStatus> pollLogin() => _status('pollLogin');
   Future<FlowAccountStatus> cancelLogin(String userCode) =>
       _status('cancelLogin', arguments: {'userCode': userCode});
