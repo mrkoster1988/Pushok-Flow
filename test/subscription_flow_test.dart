@@ -42,6 +42,8 @@ class _Bridge {
   bool rememberManualRefreshFailure = true;
   Object? importFailure;
   bool allowNewProfileSave = false;
+  bool allowManagedConnect = false;
+  String activeProfileId = _manualId;
   Object? profileSaveFailure;
   String? savedQrProfileName;
   String? savedQrProfileConfig;
@@ -90,7 +92,7 @@ class _Bridge {
             'subscriptionId': _subscriptionId, 'subscriptionName': 'Магазин'},
           if (savedQrProfileName != null) {'id': _qrProfileId, 'name': savedQrProfileName},
         ],
-        'activeProfileId': _manualId,
+        'activeProfileId': activeProfileId,
       };
       case 'vpnStatus': return {
         'connected': connected, 'state': connected ? 'connected' : 'disconnected',
@@ -113,7 +115,14 @@ class _Bridge {
         savedQrProfileName = arguments['name'] as String;
         savedQrProfileConfig = arguments['config'] as String;
         return null;
-      case 'connectWireGuard': fail('A subscription must not connect automatically');
+      case 'selectWireGuardProfile':
+        activeProfileId = (call.arguments as Map)['profileId'] as String;
+        return null;
+      case 'connectWireGuard':
+        if (!allowManagedConnect) fail('A subscription must not connect automatically');
+        expect((call.arguments as Map)['expectedProfileId'], _managedId);
+        connected = true;
+        return {'connected': true};
       default: return null;
     }
   }
@@ -896,24 +905,17 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('External link opens a protected draft and imports only after confirmation', (tester) async {
-    final bridge = _Bridge();
+  testWidgets('External link imports and connects its subscription in one handoff', (tester) async {
+    final bridge = _Bridge()..allowManagedConnect = true;
     await _pump(tester, bridge);
-    expect(find.byType(SubscriptionEditor), findsOneWidget);
-    expect(bridge.leases, isNotEmpty);
-    expect(bridge.calls, isNot(contains('importSubscription')));
-    expect(tester.widget<TextField>(find.byKey(const Key('subscription_url'))).obscureText, isTrue);
-    final save = find.byKey(const Key('save_subscription'));
-    await tester.ensureVisible(save);
-    await tester.tap(save);
-    await tester.pumpAndSettle();
-    expect(bridge.imported, isTrue);
-    expect(bridge.leases, isEmpty);
     expect(find.byType(SubscriptionEditor), findsNothing);
+    expect(bridge.leases, isEmpty);
+    expect(bridge.imported, isTrue);
     expect(find.text('Мой сервер'), findsOneWidget);
-    expect(find.byKey(const ValueKey('active_wireguard_profile_$_manualId')), findsOneWidget);
-    expect(find.byKey(const ValueKey('edit_wireguard_profile_$_managedId')), findsNothing);
-    expect(bridge.calls, isNot(contains('connectWireGuard')));
+    expect(bridge.activeProfileId, _managedId);
+    expect(bridge.connected, isTrue);
+    expect(bridge.calls, contains('connectWireGuard'));
+    expect(find.byKey(const ValueKey('active_wireguard_profile_$_managedId')), findsOneWidget);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });
@@ -971,6 +973,7 @@ void main() {
       final older = Completer<Object?>();
       final newer = Completer<Object?>();
       final bridge = _Bridge()
+        ..allowManagedConnect = true
         ..pending = null
         ..pendingReply = older;
       await _pump(tester, bridge);
@@ -997,15 +1000,14 @@ void main() {
         newer.complete({'url': newerUrl, 'name': 'Новая подписка'});
       }
       await tester.pumpAndSettle();
-      expect(find.byType(SubscriptionEditor), findsOneWidget);
-      expect(tester.widget<TextField>(find.byKey(const Key('subscription_url')))
-          .controller!.text, newerUrl);
-      expect(tester.widget<TextField>(find.byKey(const Key('subscription_name')))
-          .controller!.text, 'Новая подписка');
+      expect(find.byType(SubscriptionEditor), findsNothing);
       expect(find.byKey(const Key('pending_subscription_link')), findsNothing);
+      expect(bridge.imported, isTrue);
+      expect(bridge.activeProfileId, _managedId);
+      expect(bridge.connected, isTrue);
       expect(bridge.calls.where((call) => call == 'privacy:acquire').length, 1);
-      expect(bridge.calls, isNot(contains('importSubscription')));
-      expect(bridge.calls, isNot(contains('connectWireGuard')));
+      expect(bridge.calls, contains('importSubscription'));
+      expect(bridge.calls, contains('connectWireGuard'));
       await tester.pumpWidget(const SizedBox.shrink());
     });
   }

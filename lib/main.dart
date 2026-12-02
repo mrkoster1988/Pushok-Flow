@@ -373,7 +373,7 @@ class _FlowHomeState extends State<FlowHome> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _connectAfterShopReady() async {
+  Future<void> _connectAfterShopReady({String? subscriptionId}) async {
     if (!mounted || !_foreground || _ownsTunnel || _settingsOpen) return;
     final source = _homeAccountKey.currentState;
     if (source == null) return;
@@ -398,8 +398,22 @@ class _FlowHomeState extends State<FlowHome> with WidgetsBindingObserver {
     for (var attempt = 0; attempt < 3; attempt++) {
       await _refreshProfileStatus();
       if (!current()) return;
-      final active = _profiles?.activeProfile;
-      if (_canToggleTunnel && _profilesError == null && active != null) {
+      var active = _profiles?.activeProfile;
+      if (subscriptionId != null && _profilesError == null) {
+        WireGuardProfileSummary? target;
+        for (final item in _profiles?.profiles ?? const <WireGuardProfileSummary>[]) {
+          if (item.subscriptionId == subscriptionId) { target = item; break; }
+        }
+        if (target != null && active?.id != target.id) {
+          await WireGuardTunnel.selectProfile(target.id);
+          if (!current()) return;
+          await _refreshProfileStatus();
+          if (!current()) return;
+          active = _profiles?.activeProfile;
+        }
+      }
+      if (_canToggleTunnel && _profilesError == null && active != null &&
+          (subscriptionId == null || active.subscriptionId == subscriptionId)) {
         await _toggleTunnel(expectedProfileId: active.id,
           continuationAllowed: contextCurrent);
         return;
@@ -841,12 +855,21 @@ class _FlowHomeState extends State<FlowHome> with WidgetsBindingObserver {
         return;
       }
       if (!mounted || !_foreground || intentEpoch != _profileRequestEpoch) return;
+      if (draft != null) {
+        if (identical(draft, _pendingSubscriptionLink)) {
+          setState(() => _pendingSubscriptionLink = null);
+        }
+        try {
+          addedSubscription = await _saveSubscriptionDraft(
+            draft.url, draft.name ?? 'Моя подписка');
+          saved = addedSubscription != null;
+        } catch (error) {
+          if (mounted && _foreground) _showNotice(_connectionMessage(error));
+        }
+      } else {
       setState(() {
         _profileBusy = false;
         _profileEditorOpen = true;
-        if (draft != null && identical(draft, _pendingSubscriptionLink)) {
-          _pendingSubscriptionLink = null;
-        }
       });
       final navigator = Navigator.of(context);
       final localizations = MaterialLocalizations.of(context);
@@ -888,6 +911,7 @@ class _FlowHomeState extends State<FlowHome> with WidgetsBindingObserver {
       unawaited(navigator.push<bool>(route));
       saved = await route.completed;
       await WidgetsBinding.instance.endOfFrame;
+      }
     } finally {
       if (protection != null) {
         try { await protection.release(); }
@@ -904,6 +928,21 @@ class _FlowHomeState extends State<FlowHome> with WidgetsBindingObserver {
       }
     }
     if (saved == true && mounted && _foreground) {
+      if (draft != null) {
+        setState(() {
+          tab = 0;
+          _settingsOpen = false;
+          _settingsLanding = false;
+          connectionError = null;
+        });
+        if (addedSubscription?.effectiveState(DateTime.now()) ==
+            SubscriptionAccessState.active) {
+          await _connectAfterShopReady(subscriptionId: addedSubscription!.id);
+        } else {
+          _showNotice(_subscriptionSavedNotice(addedSubscription));
+        }
+        return;
+      }
       if (fromHome) {
         setState(() => connectionError = null);
         _showNotice('Профиль сохранён. Нажмите «Подключить».');
