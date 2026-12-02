@@ -103,9 +103,13 @@ dependencies {
         self.assertEqual(len(route), 1)
         self.assertEqual(route[0].get(ANDROID + 'value'), 'false')
         filters = [item for item in main.findall('intent-filter') if item.find('data') is not None]
-        self.assertEqual(len(filters), 1)
-        self.assertEqual(filters[0].find('data').attrib, {
+        self.assertEqual(len(filters), 2)
+        schemes = {item.find('data').get(ANDROID + 'scheme'): item for item in filters}
+        self.assertEqual(schemes['pushokflow'].find('data').attrib, {
             ANDROID + 'scheme': 'pushokflow', ANDROID + 'host': 'subscription'})
+        self.assertEqual(schemes['https'].get(ANDROID + 'autoVerify'), 'true')
+        self.assertEqual(schemes['https'].find('data').attrib, {
+            ANDROID + 'scheme': 'https', ANDROID + 'host': 'pushok.shop', ANDROID + 'path': '/flow/connect'})
         MANIFEST_CHECK.validate(self.manifest)
         original = self.manifest.read_bytes()
         self.patch()

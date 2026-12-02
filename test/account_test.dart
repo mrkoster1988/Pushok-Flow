@@ -613,7 +613,9 @@ void main() {
         expect(find.byKey(const Key('flow_account_clearing')), findsNothing);
         expect(find.byKey(const Key('begin_flow_login')), findsNothing);
         expect(find.textContaining('Состояние входа изменилось'), findsOneWidget);
-        expect(find.text(newerState == 'pending' ? '89GH · 23JK · 45MN' : 'Другой аккаунт'), findsOneWidget);
+        expect(newerState == 'pending' ? find.byKey(const Key('flow_login_account'))
+            : find.text('Другой аккаунт'), findsOneWidget);
+        expect(find.text('89GH · 23JK · 45MN'), findsNothing);
         expect(bridge.count('logout'), 0);
       });
     });
@@ -735,7 +737,8 @@ void main() {
       await tester.tap(find.byKey(const Key('confirm_account_recovery')));
       await tester.pumpAndSettle();
       expect(bridge.count('recoverLocalAccount'), 1);
-      expect(find.text('89GH · 23JK · 45LM'), findsOneWidget);
+      expect(find.byKey(const Key('flow_login_account')), findsOneWidget);
+      expect(find.text('89GH · 23JK · 45LM'), findsNothing);
       expect(find.byKey(const Key('flow_account_clearing')), findsNothing);
       expect(find.textContaining('Восстановление больше не требуется'), findsOneWidget);
       expect(bridge.count('cancelLogin'), 0);

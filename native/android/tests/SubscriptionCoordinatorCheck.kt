@@ -550,6 +550,25 @@ private fun shopRequiresAnAccountAndCannotLeakOrDuplicateExistingSubscriptions()
     }
 }
 
+private fun cabinetHandoffOpensOneDraftAndPreservesSavedSubscriptions() {
+    Fixture().use { f ->
+        val url = "https://shop.pushok.shop/flow/wireguard/" + "a".repeat(43)
+        val link = "https://pushok.shop/flow/connect#ticket=psb1." + "a".repeat(150) + "." + "b".repeat(64)
+        val original = FlowShopBridgeClient.response
+        try {
+            FlowShopBridgeClient.response = FlowShopBridgePolicy.Reply("active", url)
+            f.bridge.acceptLink(link)
+            val draft = f.invoke("takePendingLink").status()
+            check(draft["url"] == url && draft["name"] == "Моя подписка Pushok")
+            check(f.invoke("takePendingLink").value == null)
+            check(f.store.subscriptionRecords().map { it.id } == f.ids)
+            FlowShopBridgeClient.response = FlowShopBridgePolicy.Reply("revoked", null)
+            f.bridge.acceptLink(link)
+            check(f.invoke("takePendingLink").code == "SHOP_IMPORT_UNAVAILABLE")
+        } finally { FlowShopBridgeClient.response = original }
+    }
+}
+
 private fun authenticatedCachedFeedMigratesAndKeepsAccountOwnership() {
     Fixture(managed = true).use { f ->
         val account = FlowAccountCoordinator.fixture
@@ -648,6 +667,7 @@ fun main() {
     try {
         connectPreflightUpdatesOrUsesOnlyAnUnexpiredNetworkCache()
         shopRequiresAnAccountAndCannotLeakOrDuplicateExistingSubscriptions()
+        cabinetHandoffOpensOneDraftAndPreservesSavedSubscriptions()
         authenticatedCachedFeedMigratesAndKeepsAccountOwnership()
         partialRefreshContinues()
         providerFailuresAreBoundedAndPreserveProfiles()
@@ -658,7 +678,7 @@ fun main() {
         mixedImportsAndRefreshesReportSkippedProfilesWithoutPartialFailures()
         statusReadsAreBoundedWithoutCancellingMutations()
         actualCoordinatorKeepsOneClockAcrossSleep()
-        println("Actual subscription coordinator checks passed: 12 regression groups")
+        println("Actual subscription coordinator checks passed: 13 regression groups")
     } finally {
         for (name in listOf("network", "reads")) {
             executor(name).shutdownNow()
