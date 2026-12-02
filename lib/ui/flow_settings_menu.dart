@@ -40,25 +40,23 @@ class FlowSettingsMenu extends StatelessWidget {
   Widget build(BuildContext context) => ListView(
     key: const Key('flow_settings_menu'),
     children: [
-      PushokPanel(padding: EdgeInsets.zero, child:
-        _entry('settings_help', 'Справка', 'Первое подключение и диагностика',
-          Icons.help_outline, 5)),
       _group('Подключение', [
         _entry('settings_servers', 'Серверы и подписки', 'Выбор сервера, импорт ссылки или QR-кода', Icons.dns_outlined, 2),
         _entry('settings_routes', 'Маршруты', 'Приложения с прямым доступом', Icons.alt_route_outlined, 1),
         _entry('settings_sites', 'Сайты напрямую', 'Исключения для браузера', Icons.language, 8),
-        _entry('settings_traffic', 'IP и трафик', 'Адреса телефона и расход трафика', Icons.bar_chart, 7),
       ]),
       _group('Личное', [
         _entry('settings_profile', 'Аккаунт и обновления', 'Профиль, баланс и версия Flow', Icons.person_outline, 4),
-        _entry('settings_assistant', 'Pushok ИИ', 'Задать вопрос или предложить идею', Icons.auto_awesome_outlined, 3),
       ]),
+      const SizedBox(height: 16),
+      PushokPanel(padding: EdgeInsets.zero, child:
+        _entry('settings_help', 'Справка', 'Первое подключение и диагностика',
+          Icons.help_outline, 5)),
     ],
   );
 }
 
-/// Help comes first in Settings. Do not claim an RTT when only a WireGuard
-/// handshake timestamp is available in the native diagnostics.
+/// Connection help and diagnostics.
 class FlowHelpPage extends StatelessWidget {
   const FlowHelpPage({super.key, this.onDiagnostics});
   final VoidCallback? onDiagnostics;

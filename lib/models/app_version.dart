@@ -1,4 +1,4 @@
 /// The installed app's bundled identity, shared by information and diagnostics.
 /// Keep these constants aligned with pubspec.yaml when preparing a release.
-const appVersionName = '2.0.21';
-const appVersionCode = 86;
+const appVersionName = '2.0.22';
+const appVersionCode = 87;

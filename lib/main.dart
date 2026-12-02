@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'design/pushok_theme.dart';
 import 'models/app_version.dart';
 import 'dart:io' show Platform;
+import 'dart:math' as math;
 import 'platform/app_updates.dart';
 import 'dart:async' show Timer, unawaited;
 import 'platform/android_app_routes.dart';
@@ -1721,32 +1722,51 @@ class _FlowHomeState extends State<FlowHome> with WidgetsBindingObserver {
         )] : _settingsLanding && _isAndroid ? [TelegramProxyAction(subscriptions: _subscriptionBridge, inSettings: true)] : [],
       ),
       body: PushokNeonBackdrop(child: SafeArea(child: Padding(
-        padding: EdgeInsets.fromLTRB(14, _settingsOpen ? 14 : kToolbarHeight + 4, 14, 12),
+        padding: EdgeInsets.fromLTRB(14, _settingsOpen ? 14 : 4, 14, 12),
         child: _settingsOpen ? _settingsContent() : home(),
       ))),
     ));
   }
 
 
-  Widget home() => LayoutBuilder(builder: (context, constraints) => SingleChildScrollView(
-    key: const Key('flow_home_screen'),
-    child: ConstrainedBox(constraints: BoxConstraints(minHeight: constraints.maxHeight),
-      child: Column(mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      Column(children: [
-      Center(child: AnimatedPushokMascot(
-        key: const Key('pushok_mascot'),
-        height: constraints.maxHeight < 590 ? 84 : 112,
-        connected: _tunnelConfirmed)),
-      const SizedBox(height: 10),
-      Center(child: GestureDetector(
+  Widget home() => LayoutBuilder(builder: (context, bounds) {
+    final height = bounds.maxHeight;
+    final mascotHeight = math.min(height < 590 ? 84.0 : 112.0, height * .18);
+    final gap = math.min(10.0, height * .02);
+    final minimumPower = math.min(104.0, height * .38);
+    final footerLimit = math.max(0.0, height - mascotHeight - gap * 2 - minimumPower);
+    return Column(
+      key: const Key('flow_home_screen'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Center(child: AnimatedPushokMascot(key: const Key('pushok_mascot'),
+          height: mascotHeight, connected: _tunnelConfirmed)),
+        SizedBox(height: gap),
+        Expanded(child: LayoutBuilder(builder: (context, space) {
+          final preferred = (space.maxWidth * .63).clamp(174.0, 258.0).toDouble();
+          return Center(child: _powerButton(
+            math.min(preferred, math.min(space.maxWidth, space.maxHeight))));
+        })),
+        SizedBox(height: gap),
+        ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: footerLimit),
+          child: SingleChildScrollView(
+            key: const Key('home_status_panel'),
+            child: _homeStatus(),
+          ),
+        ),
+      ],
+    );
+  });
+
+  Widget _powerButton(double diameter) => SizedBox.square(
+    dimension: diameter,
+    child: GestureDetector(
         onVerticalDragEnd: (drag) {
           if ((drag.primaryVelocity ?? 0) < -220 && _canToggleTunnel && !_ownsTunnel) _handlePowerTap();
         },
         child: AnimatedContainer(
         duration: const Duration(milliseconds: 450),
-        width: (constraints.maxWidth * .63).clamp(174.0, 258.0).toDouble(),
-        height: (constraints.maxWidth * .63).clamp(174.0, 258.0).toDouble(),
         padding: const EdgeInsets.all(5),
         decoration: BoxDecoration(shape: BoxShape.circle,
           gradient: LinearGradient(colors: _tunnelConfirmed
@@ -1759,7 +1779,7 @@ class _FlowHomeState extends State<FlowHome> with WidgetsBindingObserver {
           key: const Key('pushok_connect_button'),
           customBorder: const CircleBorder(),
           onTap: _canToggleTunnel ? _handlePowerTap : null,
-          child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+          child: Center(child: FittedBox(fit: BoxFit.scaleDown, child: Column(mainAxisSize: MainAxisSize.min, children: [
             Icon(_tunnelConfirmed ? Icons.check_circle_outline
                 : _ownsTunnel ? Icons.info_outline : Icons.power_settings_new,
               color: _tunnelConfirmed ? PushokPalette.mint : PushokPalette.glowCyan, size: 54),
@@ -1769,12 +1789,13 @@ class _FlowHomeState extends State<FlowHome> with WidgetsBindingObserver {
               textAlign: TextAlign.center,
               style: const TextStyle(color: Colors.white,
                 fontWeight: FontWeight.w800, fontSize: 18)),
-          ]),
+          ]))),
         )),
-      ))),
-      ]),
-      Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      const SizedBox(height: 13),
+      )),
+  );
+
+  Widget _homeStatus() => Column(mainAxisSize: MainAxisSize.min,
+    crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       // The power button controls login, provisioning and eventual connect.
       // The compact status below is informational, not another login step.
       PushokAccountCard(
@@ -1817,9 +1838,8 @@ class _FlowHomeState extends State<FlowHome> with WidgetsBindingObserver {
         isAndroid: _isAndroid,
       ),
       ),
-      ]),
-    ])),
-  ));
+      ]);
+
 
   Widget routes() => AppRoutesView(
     apps: installed,

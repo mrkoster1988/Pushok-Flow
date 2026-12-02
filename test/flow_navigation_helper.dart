@@ -8,14 +8,12 @@ Future<void> flowNavigate(WidgetTester tester, String destination) async {
     'Справка': 'settings_help',
     'Маршруты': 'settings_routes',
     'Серверы': 'settings_servers',
-    'Pushok ИИ': 'settings_assistant',
     'Профиль': 'settings_profile',
   };
   const titles = <String, String>{
     'Справка': 'Справка',
     'Маршруты': 'Маршруты',
     'Серверы': 'Серверы и подписки',
-    'Pushok ИИ': 'Pushok ИИ',
     'Профиль': 'Аккаунт и обновления',
   };
   final back = find.byKey(const Key('flow_settings_back'));

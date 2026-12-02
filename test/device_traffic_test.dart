@@ -9,6 +9,7 @@ void main() {
     await tester.pumpWidget(const PushokFlowApp(animationsEnabled: false));
     await tester.pumpAndSettle();
     for (final key in ['flow_settings_button', 'settings_help', 'open_app_information']) {
+      await tester.ensureVisible(find.byKey(Key(key)));
       await tester.tap(find.byKey(Key(key)));
       await tester.pumpAndSettle();
     }
