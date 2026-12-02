@@ -866,7 +866,8 @@ class _FlowHomeState extends State<FlowHome> with WidgetsBindingObserver {
         } catch (error) {
           if (mounted && _foreground) _showNotice(_connectionMessage(error));
         }
-      } else {
+      }
+      if (draft == null || saved != true) {
       setState(() {
         _profileBusy = false;
         _profileEditorOpen = true;
@@ -935,6 +936,8 @@ class _FlowHomeState extends State<FlowHome> with WidgetsBindingObserver {
           _settingsLanding = false;
           connectionError = null;
         });
+        await WidgetsBinding.instance.endOfFrame;
+        if (!mounted || !_foreground) return;
         if (addedSubscription?.effectiveState(DateTime.now()) ==
             SubscriptionAccessState.active) {
           await _connectAfterShopReady(subscriptionId: addedSubscription!.id);

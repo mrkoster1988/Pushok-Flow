@@ -251,7 +251,6 @@ void main() {
         ..subscriptionState = state
         ..subscriptionExpiry = 1790000000000;
       await _pump(tester, bridge);
-      await tapControl(tester, 'save_subscription');
       expect(find.byType(SubscriptionEditor), findsNothing);
       expect(find.text(state == 'expired'
           ? 'Подписка добавлена, но её срок истёк. После продления обновите её в Flow.'
@@ -656,6 +655,7 @@ void main() {
   testWidgets('Reverse handoff back and discard preserve the subscription draft and one privacy lease',
       (tester) async {
     final bridge = _Bridge()
+      ..pending = null
       ..allowNewProfileSave = true
       ..qrPayload = {'kind': 'profile', 'config': _qrVlessConfig};
     await _pump(tester, bridge);
@@ -699,6 +699,7 @@ void main() {
   testWidgets('Reverse handoff rejects a queued save after backgrounding before the next frame',
       (tester) async {
     final bridge = _Bridge()
+      ..pending = null
       ..allowNewProfileSave = true
       ..qrPayload = {'kind': 'profile', 'config': _qrVlessConfig};
     await _pump(tester, bridge);
@@ -729,6 +730,7 @@ void main() {
     testWidgets('Reverse handoff $failure preserves the profile draft for an explicit retry',
         (tester) async {
       final bridge = _Bridge()
+        ..pending = null
         ..allowNewProfileSave = true
         ..qrPayload = {'kind': 'profile', 'config': _qrWireguardConfig}
         ..profileSaveFailure = PlatformException(code: failure,
@@ -911,7 +913,7 @@ void main() {
     expect(find.byType(SubscriptionEditor), findsNothing);
     expect(bridge.leases, isEmpty);
     expect(bridge.imported, isTrue);
-    expect(find.text('Мой сервер'), findsOneWidget);
+    expect(find.byKey(const Key('flow_home_screen')), findsOneWidget);
     expect(bridge.activeProfileId, _managedId);
     expect(bridge.connected, isTrue);
     expect(bridge.calls, contains('connectWireGuard'));
@@ -935,6 +937,7 @@ void main() {
       (tester) async {
     final reply = Completer<Object?>();
     final bridge = _Bridge()
+      ..allowManagedConnect = true
       ..pending = null
       ..pendingReply = reply;
     await _pump(tester, bridge);
@@ -959,10 +962,11 @@ void main() {
     await tester.ensureVisible(offer);
     await tester.tap(offer);
     await tester.pumpAndSettle();
-    expect(find.byType(SubscriptionEditor), findsOneWidget);
-    expect(tester.widget<TextField>(find.byKey(const Key('subscription_url')))
-        .controller!.text, _privateUrl);
-    expect(bridge.calls, isNot(contains('importSubscription')));
+    expect(find.byType(SubscriptionEditor), findsNothing);
+    expect(bridge.imported, isTrue);
+    expect(bridge.connected, isTrue);
+    expect(bridge.calls, contains('importSubscription'));
+    expect(bridge.calls, contains('connectWireGuard'));
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
