@@ -226,14 +226,20 @@ class ProfileSubscriptions(
         pendingResults.add(result)
         network.execute {
             var draft: SubscriptionLinks.Draft? = null
+            var alreadyAdded = false
             try {
                 val reply = shopBridge.redeem(ticket) {
                     if (synchronized(ProfileSubscriptions::class.java) { pendingTicket != ticket })
                         throw FlowShopFailure("SHOP_ACCOUNT_CHANGED")
                 }
                 val url = reply.url
-                if (reply.state == "active" && url != null && FlowShopBridgePolicy.personalFeed(url))
+                if (reply.state == "active" && url != null && FlowShopBridgePolicy.personalFeed(url)) {
+                    alreadyAdded = store.subscriptionRecords().any { prior ->
+                        prior.state == "active" && FlowShopBridgePolicy.personalFeed(prior.url) &&
+                            prior.url.substringAfterLast('/') == url.substringAfterLast('/')
+                    }
                     draft = SubscriptionLinks.Draft(url, "Моя подписка Pushok")
+                }
             } catch (_: Exception) { /* Report only the handoff failure, never its credentials. */ }
             main.post {
                 val current = synchronized(ProfileSubscriptions::class.java) {
@@ -243,7 +249,10 @@ class ProfileSubscriptions(
                     }
                 }
                 if (pendingResults.remove(result)) {
-                    if (current && draft == null) failure(result, "SHOP_IMPORT_UNAVAILABLE")
+                    if (current && alreadyAdded && foreground.get()) {
+                        takePendingLink()
+                        failure(result, "SHOP_ALREADY_IMPORTED")
+                    } else if (current && draft == null) failure(result, "SHOP_IMPORT_UNAVAILABLE")
                     else result.success(if (current) takePendingLink() else null)
                 }
                 if (!current && foreground.get() && !disposed.get() && hasPendingLink())

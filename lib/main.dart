@@ -791,7 +791,16 @@ class _FlowHomeState extends State<FlowHome> with WidgetsBindingObserver {
         if (current()) { tab = 2; _settingsOpen = true; _settingsLanding = false; }
       });
     } on PlatformException catch (error) {
-      if (current() && error.code == 'SHOP_IMPORT_UNAVAILABLE') {
+      if (current() && error.code == 'SHOP_ALREADY_IMPORTED') {
+        setState(() {
+          _pendingSubscriptionLink = null;
+          tab = 2;
+          _settingsOpen = true;
+          _settingsLanding = false;
+        });
+        unawaited(_readSubscriptions());
+        _showNotice('Эта подписка уже добавлена в Flow.');
+      } else if (current() && error.code == 'SHOP_IMPORT_UNAVAILABLE') {
         _showNotice('Ссылка больше недоступна. В карточке подписки снова нажмите «Открыть в Pushok Flow».');
       }
     } catch (_) {
