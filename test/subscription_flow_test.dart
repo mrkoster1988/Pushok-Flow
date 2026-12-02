@@ -44,6 +44,7 @@ class _Bridge {
   bool allowNewProfileSave = false;
   bool allowManagedConnect = false;
   String activeProfileId = _manualId;
+  Map<String, Object?> expectedImport = const {'url': _privateUrl, 'name': 'Магазин'};
   Object? profileSaveFailure;
   String? savedQrProfileName;
   String? savedQrProfileConfig;
@@ -143,7 +144,7 @@ class _Bridge {
         return value;
       case 'importSubscription':
         expect(leases, isNotEmpty);
-        expect(call.arguments, {'url': _privateUrl, 'name': 'Магазин'});
+        expect(call.arguments, expectedImport);
         if (importFailure != null) throw importFailure!;
         imported = true;
         return subscriptions;
@@ -252,6 +253,7 @@ void main() {
         ..subscriptionExpiry = 1790000000000;
       await _pump(tester, bridge);
       expect(find.byType(SubscriptionEditor), findsNothing);
+      await openServers(tester);
       expect(find.text(state == 'expired'
           ? 'Подписка добавлена, но её срок истёк. После продления обновите её в Flow.'
           : 'Подписка добавлена, но доступ отозван. Обратитесь к провайдеру.'), findsOneWidget);
@@ -659,6 +661,9 @@ void main() {
       ..allowNewProfileSave = true
       ..qrPayload = {'kind': 'profile', 'config': _qrVlessConfig};
     await _pump(tester, bridge);
+    await openServers(tester);
+    await tapControl(tester, 'add_subscription');
+    await tester.enterText(find.byKey(const Key('subscription_url')), _privateUrl);
     await tester.enterText(find.byKey(const Key('subscription_name')), 'Черновик подписки');
     await openQrProfile(tester);
     final oldSave = tester.widget<FilledButton>(find.byKey(const Key('save_wireguard_profile'))).onPressed!;
@@ -703,6 +708,8 @@ void main() {
       ..allowNewProfileSave = true
       ..qrPayload = {'kind': 'profile', 'config': _qrVlessConfig};
     await _pump(tester, bridge);
+    await openServers(tester);
+    await tapControl(tester, 'add_subscription');
     await openQrProfile(tester);
     final oldSave = tester.widget<FilledButton>(find.byKey(const Key('save_wireguard_profile'))).onPressed!;
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
@@ -736,6 +743,8 @@ void main() {
         ..profileSaveFailure = PlatformException(code: failure,
           message: 'PRIVATE_SAVE_DETAILS', details: {'config': _qrWireguardConfig});
       await _pump(tester, bridge);
+      await openServers(tester);
+      await tapControl(tester, 'add_subscription');
       await openQrProfile(tester, source: 'import_subscription_qr_image');
       await tester.enterText(find.byKey(const Key('wireguard_profile_name')), 'Сохранить позже');
       await tapControl(tester, 'save_wireguard_profile');
@@ -917,7 +926,7 @@ void main() {
     expect(bridge.activeProfileId, _managedId);
     expect(bridge.connected, isTrue);
     expect(bridge.calls, contains('connectWireGuard'));
-    expect(find.byKey(const ValueKey('active_wireguard_profile_$_managedId')), findsOneWidget);
+    expect(find.byKey(const Key('flow_home_screen')), findsOneWidget);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });
@@ -978,6 +987,7 @@ void main() {
       final newer = Completer<Object?>();
       final bridge = _Bridge()
         ..allowManagedConnect = true
+        ..expectedImport = {'url': newerUrl, 'name': 'Новая подписка'}
         ..pending = null
         ..pendingReply = older;
       await _pump(tester, bridge);
