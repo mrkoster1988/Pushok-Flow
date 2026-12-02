@@ -424,17 +424,16 @@ open class MainActivity : FlutterActivity() {
                         val endpointLease = (expectedProfileId as? String)?.let {
                             secureStore.endpointLease(it, raw)
                         }
-                        val prepared = ManagedEndpointNetwork.prepare(applicationContext, config,
-                            selectedCandidates!!, ::validateActivation,
-                            fresh = { endpointLease?.fresh(AndroidEndpointClock.sample()) == true })
                         Session.protocol = requestedProtocol
                         try {
                             ManagedActivation.connect(validate = ::validateActivation, activate = {
                                 if (backend == null) backend = GoBackend(BrowserRoutingContext(applicationContext))
                                 validateActivation()
-                                prepared.requireCurrent()
+                                val initialConfig = ManagedEndpointNetwork.configForActivation(applicationContext,
+                                    config, selectedCandidates!!, ::validateActivation,
+                                    fresh = { endpointLease?.fresh(AndroidEndpointClock.sample()) == true })
                                 FlowBrowserVpnService.beginTunnelBuild()
-                                backend!!.setState(tunnel, Tunnel.State.UP, prepared.config) == Tunnel.State.UP
+                                backend!!.setState(tunnel, Tunnel.State.UP, initialConfig) == Tunnel.State.UP
                             }, deactivate = {
                                 Session.connection.disconnect(requestedProtocol, ::readTunnelOccupied, ::stopTunnels)
                             })

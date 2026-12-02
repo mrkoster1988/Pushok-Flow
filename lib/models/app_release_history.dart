@@ -65,6 +65,9 @@ bool _isPlainReleaseText(String text) {
 /// aligned; do not turn test results or publication plans into claims.
 const bundledAppReleaseHistory = <AppReleaseNotes>[
   AppReleaseNotes(versionName: appVersionName, versionCode: appVersionCode, changes: [
+    'При первом подключении Flow повторяет выбор адреса VPN, если за это время изменился маршрут в той же сети Wi-Fi.',
+  ]),
+  AppReleaseNotes(versionName: '2.0.20', versionCode: 85, changes: [
     'Почта Mail включена в рекомендации для прямого доступа при первой настройке.',
     'В настройках появились группы «Подключение» и «Личное» с пояснениями к каждому разделу.',
   ]),
