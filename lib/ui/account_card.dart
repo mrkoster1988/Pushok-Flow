@@ -170,12 +170,13 @@ class PushokAccountCardState extends State<PushokAccountCard> with WidgetsBindin
     final done = await _run(() => sending ? _account.sendLoginCode(value) : _account.confirmLoginCode(value));
     if (!mounted || !done) return;
     final status = _status;
-    if (status?.pending?.userCode != challenge) return;
+    final currentChallenge = status?.pending?.userCode;
+    if (currentChallenge == null || (!sending && currentChallenge != challenge)) return;
     setState(() {
       if (status?.errorCode != null) {
         _codeNotice = flowAccountErrorMessage(status!.errorCode!);
       } else if (sending) {
-        _sentChallenge = challenge;
+        _sentChallenge = currentChallenge;
         _loginAccount.clear();
       } else {
         _loginCode.clear();
@@ -207,7 +208,7 @@ class PushokAccountCardState extends State<PushokAccountCard> with WidgetsBindin
   }
 
   Widget _loginForm(FlowAccountPending pending, bool enabled, bool canClear) {
-    final sent = _sentChallenge == pending.userCode;
+    final sent = pending.codeSent || _sentChallenge == pending.userCode;
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       Text(sent
           ? 'Код действует до 5 минут. Проверьте уведомления Pushok и введите код здесь — Flow останется открыт.'

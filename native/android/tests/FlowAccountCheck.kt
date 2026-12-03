@@ -73,6 +73,22 @@ fun main() {
     check(!manager.record.toString().contains(secret) && !manager.record.pending.toString().contains(secret))
     manager.execute("pollLogin", remote, commit)
     check(calls.size == 2) // The native layer enforces cadence, even if Flutter calls too early.
+    val notification = FlowAccountRemote { method, path, _, body ->
+        check(method == "POST" && path == "/device/code/send" &&
+            body == mapOf("device_code" to secret, "account" to "@fixture"))
+        FlowAccountResponse(202, mapOf("status" to "pending"))
+    }
+    val oldPending = FlowAccountPolicy.map(FlowAccountPolicy.record(manager.record)["pending"]) - "code_sent"
+    for (version in 1..2) {
+        val restored = FlowAccountPolicy.restore(mapOf("version" to version, "pending" to oldPending, "session" to null))
+        check(restored.pending == manager.record.pending && !restored.pending!!.codeSent)
+    }
+    failure("FLOW_RATE_LIMITED") {
+        manager.execute("sendLoginCode", FlowAccountRemote { _, _, _, _ -> FlowAccountResponse(429) }, commit, "@fixture")
+    }
+    check(!manager.record.pending!!.codeSent)
+    manager.execute("sendLoginCode", notification, commit, "@fixture")
+    check(manager.record.pending!!.codeSent)
     now += 5000
     manager.execute("pollLogin", remote, commit)
     check(calls.last() == "/device/token" && manager.record.pending!!.nextPollAt == now + 5000)
@@ -81,6 +97,7 @@ fun main() {
     var resumed = FlowAccountSessionManager(memory) { now }
     resumed.execute("status", remote, commit)
     check(resumed.record.pending == manager.record.pending)
+    check(resumed.record.pending!!.metadata()["codeSent"] == true)
     now += 5000
     tokenResponse = FlowAccountResponse(429, mapOf("error" to "slow_down", "interval" to 10), 20)
     failure("FLOW_LOGIN_SLOW_DOWN") { resumed.execute("pollLogin", remote, commit) }
@@ -209,7 +226,7 @@ fun main() {
             }
         }, commit)
     }
-    check(FlowAccountPolicy.record(issuingStore.value)["version"] == 2)
+    check(FlowAccountPolicy.record(issuingStore.value)["version"] == 3)
     var revokes = 0
     val revoke = FlowAccountRemote { method, path, bearer, body ->
         check(method == "POST" && path == "/logout" && bearer == token && body == emptyMap<String, Any?>())
@@ -254,6 +271,7 @@ fun main() {
     }
     check(legacyStore.value == legacy && revokes == 2)
     val v2Session = FlowAccountPolicy.map(FlowAccountPolicy.record(cached)["session"])
+    check(FlowAccountPolicy.restore(mapOf("version" to 2, "pending" to null, "session" to v2Session)) == cached)
     failure("FLOW_PROTOCOL_UNSUPPORTED") {
         FlowAccountPolicy.restore(mapOf("version" to 2, "pending" to null,
             "session" to (v2Session + ("login_user_code" to token))))

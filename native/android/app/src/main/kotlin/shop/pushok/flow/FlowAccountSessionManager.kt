@@ -99,7 +99,8 @@ internal class FlowAccountSessionManager(private val store: FlowAccountPersisten
                 requireSuccess(response, if (sending) 202 else 200)
                 if (response.json != mapOf("status" to if (sending) "pending" else "approved"))
                     throw FlowAccountFailure("FLOW_PROTOCOL_UNSUPPORTED")
-                if (!sending) poll(remote, commit)
+                if (sending) save(FlowAccountRecord(pending = pending.copy(codeSent = true)), commit)
+                else poll(remote, commit)
             }
             "pollLogin" -> poll(remote, commit)
             "cancelLogin" -> {
