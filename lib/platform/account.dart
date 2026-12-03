@@ -83,21 +83,23 @@ class FlowAccountProfile {
 
 class FlowAccountPending {
   const FlowAccountPending({required this.userCode, required this.expiresAt,
-    required this.nextPollAt});
+    required this.nextPollAt, this.codeSent = false});
   final String userCode;
   final int expiresAt;
   final int nextPollAt;
+  final bool codeSent;
 
   factory FlowAccountPending.fromPlatform(Object? value) {
-    final map = _accountMap(value, {'userCode', 'expiresAt', 'nextPollAt'});
+    final map = _accountMap(value, {'userCode', 'expiresAt', 'nextPollAt', 'codeSent'});
     final code = map['userCode'];
     final expires = _accountTime(map['expiresAt']);
     final nextPoll = _accountTime(map['nextPollAt']);
     if (code is! String || !RegExp(r'^[A-HJ-NP-Z2-9]{12}$').hasMatch(code) ||
-        expires == null || nextPoll == null) {
+        expires == null || nextPoll == null || (map.containsKey('codeSent') && map['codeSent'] is! bool)) {
       throw const FormatException('Invalid pending account request');
     }
-    return FlowAccountPending(userCode: code, expiresAt: expires, nextPollAt: nextPoll);
+    return FlowAccountPending(userCode: code, expiresAt: expires, nextPollAt: nextPoll,
+      codeSent: map['codeSent'] == true);
   }
 
   String get displayCode => '${userCode.substring(0, 4)} · '

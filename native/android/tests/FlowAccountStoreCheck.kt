@@ -159,7 +159,8 @@ fun main() {
     check(Security.getProvider("AndroidKeyStore") == null)
     Security.addProvider(AccountStoreFixtureProvider())
     try {
-        for (record in listOf(pending, session, session.copy(session = session.session!!.copy(
+        val waitingForCode = pending.copy(pending = pending.pending!!.copy(codeSent = true))
+        for (record in listOf(pending, waitingForCode, session, session.copy(session = session.session!!.copy(
             profile = null, refreshedAt = null, loginUserCode = null)))) {
             val fixture = Fixture(record)
             val before = fixture.preferences.getString("record", null)
@@ -313,6 +314,6 @@ fun main() {
             check(FlowAccountStore(fixture.context.recreated()).load() == manager.record)
             fixture.unchangedOtherStorage()
         }
-        println("Actual account store: AES-GCM/v1-v2 round trips, preserved failed reads, explicit account-only reset, durable ordering and retry at every reset stage passed")
+        println("Actual account store: encrypted account and delivered-code round trips, preserved failed reads, explicit account-only reset, durable ordering and retry at every reset stage passed")
     } finally { Security.removeProvider("AndroidKeyStore") }
 }

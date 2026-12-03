@@ -65,6 +65,10 @@ bool _isPlainReleaseText(String text) {
 /// aligned; do not turn test results or publication plans into claims.
 const bundledAppReleaseHistory = <AppReleaseNotes>[
   AppReleaseNotes(versionName: appVersionName, versionCode: appVersionCode, changes: [
+    'Если вы уже запросили код и снова открыли Flow, приложение сразу покажет поле для ввода кода, пока запрос действует.',
+    'Если срок запроса закончился во время отправки, Flow откроет поле для нового кода.',
+  ]),
+  AppReleaseNotes(versionName: '2.0.24', versionCode: 89, changes: [
     'Вход по коду Pushok проходит внутри Flow — без открытия Telegram или браузера.',
     'QR-код и личная ссылка больше не смешаны с авторизацией. Если код не пришёл, можно указать другой аккаунт в Flow.',
     'Гостевой доступ на 7 дней отделён от входа в аккаунт; после гостевого подключения доступен вход в аккаунт.',

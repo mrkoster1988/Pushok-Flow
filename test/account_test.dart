@@ -184,6 +184,7 @@ void main() {
       {...connected, 'profile': {..._profile(), 'wallet': {'RUB': 1, 'BONUS': 0}}},
       {...pending, 'pending': {...pending['pending']! as Map, 'deviceCode': 'PRIVATE_DEVICE'}},
       {...pending, 'pending': {...pending['pending']! as Map, 'userCode': 'invalid'}},
+      {...pending, 'pending': {...pending['pending']! as Map, 'codeSent': 'true'}},
     ];
     for (final value in cases) {
       expect(() => FlowAccountStatus.fromPlatform(value), throwsFormatException);
@@ -279,6 +280,37 @@ void main() {
       expect(find.byKey(const Key('flow_login_account')), findsOneWidget);
       expect(find.byKey(const Key('flow_login_otp')), findsNothing);
       expect(find.byKey(const Key('open_pushok_account')), findsNothing);
+    });
+  });
+
+  testWidgets('Reopening Flow after a code was sent restores the OTP field', (tester) async {
+    bridge.state = _state(state: 'pending');
+    (bridge.state['pending'] as Map)['codeSent'] = true;
+    await _withCard(tester, () async {
+      expect(find.byKey(const Key('flow_login_otp')), findsOneWidget);
+      expect(find.byKey(const Key('flow_login_account')), findsNothing);
+      expect(bridge.count('sendLoginCode'), 0);
+      expect(bridge.count('beginLogin'), 0);
+      await tester.tap(find.byKey(const Key('change_flow_login_account')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('flow_login_account')), findsOneWidget);
+    });
+  });
+
+  testWidgets('Code delivery can renew a challenge while the account form is open', (tester) async {
+    bridge.state = _state(state: 'pending');
+    final send = Completer<Object?>();
+    bridge.gates['sendLoginCode'] = send;
+    await _withCard(tester, () async {
+      await tester.enterText(find.byKey(const Key('flow_login_account')), '@fixture');
+      await tester.tap(find.text('Получить код'));
+      await tester.pump();
+      bridge.state = _state(state: 'pending', userCode: '6789ABCDEFGH');
+      send.complete(bridge.state);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('flow_login_otp')), findsOneWidget);
+      expect(find.byKey(const Key('flow_login_account')), findsNothing);
+      expect(bridge.count('sendLoginCode'), 1);
     });
   });
 
